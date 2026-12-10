@@ -150,6 +150,9 @@ impl App {
                 Ev::NeedsPremium => {
                     self.can_play = false;
                 }
+                Ev::RateLimited => {
+                    self.show_advanced = true;
+                }
                 Ev::LoggedOut => {
                     self.logged_in = false;
                     self.logging_in = false;

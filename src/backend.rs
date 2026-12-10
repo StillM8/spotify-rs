@@ -103,6 +103,8 @@ pub enum Ev {
     LoggedOut,
     /// Spotify refused playback because the account lacks Premium.
     NeedsPremium,
+    /// Spotify is throttling the app (shared public client quota).
+    RateLimited,
     Playlists(Vec<PlaylistView>),
     PlaylistTracks {
         playlist_id: String,
@@ -200,7 +202,14 @@ impl Worker {
     async fn handle(&mut self, cmd: Cmd) {
         if let Err(err) = self.dispatch(cmd).await {
             let message = format!("{err:#}");
-            if message.contains("Premium")
+            let lower = message.to_lowercase();
+            if lower.contains("429") || lower.contains("rate limit") {
+                self.emit(Ev::RateLimited);
+                self.emit(Ev::Error(
+                    "Spotify is rate limiting this app - retry shortly, or use your own Client ID"
+                        .into(),
+                ));
+            } else if message.contains("Premium")
                 || message.contains("Restriction violated")
                 || message.contains("403")
             {
@@ -266,8 +275,8 @@ impl Worker {
                 let _ = self.load_devices().await;
                 let _ = self.start_player().await;
             }
-            Err(_) => {
-                self.emit(Ev::Status("Saved session expired - log in again".into()));
+            Err(err) => {
+                self.emit(Ev::Error(format!("Could not restore session: {err}")));
             }
         }
     }
