@@ -7,15 +7,22 @@ use std::path::PathBuf;
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 
-pub const DEFAULT_REDIRECT_URI: &str = "http://127.0.0.1:8888/callback";
+pub const DEFAULT_REDIRECT_URI: &str = "http://127.0.0.1:5588/login";
+
+/// Public OAuth client used by librespot (Spotify's "Keymaster" app).
+///
+/// Reusing it means users only have to click "Log in with Spotify" - no
+/// developer dashboard, no Client ID to paste. It is a public identifier, not
+/// a secret. Set `SPOTIFY_CLIENT_ID` at build time to use your own app instead.
+pub const PUBLIC_CLIENT_ID: &str = "65b708073fc0480ea92a077233ca87bd";
 
 /// Client ID baked in at build time so users only have to click "Log in".
 ///
 /// Set it when building: `SPOTIFY_CLIENT_ID=... cargo build --release`.
-/// Without it the login screen falls back to asking for a Client ID.
+/// Without it the public librespot client is used.
 pub const BUILTIN_CLIENT_ID: &str = match option_env!("SPOTIFY_CLIENT_ID") {
     Some(id) => id,
-    None => "",
+    None => PUBLIC_CLIENT_ID,
 };
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

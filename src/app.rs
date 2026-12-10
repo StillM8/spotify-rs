@@ -43,6 +43,7 @@ pub struct App {
 
     logged_in: bool,
     user_name: String,
+    can_play: bool,
 
     view: View,
     search_query: String,
@@ -97,6 +98,7 @@ impl App {
             show_advanced: false,
             logged_in: false,
             user_name: String::new(),
+            can_play: true,
             view: View::Home,
             search_query: String::new(),
             search: SearchResults::default(),
@@ -142,12 +144,17 @@ impl App {
                     self.logged_in = true;
                     self.logging_in = false;
                     self.user_name = name;
+                    self.can_play = true;
                     self.toast(ToastKind::Info, "Logged in to Spotify");
+                }
+                Ev::NeedsPremium => {
+                    self.can_play = false;
                 }
                 Ev::LoggedOut => {
                     self.logged_in = false;
                     self.logging_in = false;
                     self.user_name.clear();
+                    self.can_play = true;
                     self.playlists.clear();
                     self.selected_playlist = None;
                     self.tracks.clear();
@@ -477,6 +484,17 @@ impl App {
                 }
                 if nav_item(ui, "Queue", self.view == View::Queue) {
                     self.open_queue();
+                }
+
+                if !self.can_play {
+                    ui.add_space(8.0);
+                    ui.label(
+                        RichText::new(
+                            "Free account: browsing works, playback needs Spotify Premium.",
+                        )
+                        .size(10.0)
+                        .color(MUTED),
+                    );
                 }
 
                 ui.add_space(12.0);

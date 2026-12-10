@@ -101,6 +101,8 @@ pub enum Ev {
     AuthUrl(String),
     LoggedIn(String),
     LoggedOut,
+    /// Spotify refused playback because the account lacks Premium.
+    NeedsPremium,
     Playlists(Vec<PlaylistView>),
     PlaylistTracks {
         playlist_id: String,
@@ -197,7 +199,18 @@ impl Worker {
 
     async fn handle(&mut self, cmd: Cmd) {
         if let Err(err) = self.dispatch(cmd).await {
-            self.emit(Ev::Error(format!("{err:#}")));
+            let message = format!("{err:#}");
+            if message.contains("Premium")
+                || message.contains("Restriction violated")
+                || message.contains("403")
+            {
+                self.emit(Ev::NeedsPremium);
+                self.emit(Ev::Error(
+                    "Playback needs Spotify Premium - browsing still works".into(),
+                ));
+            } else {
+                self.emit(Ev::Error(message));
+            }
         }
     }
 

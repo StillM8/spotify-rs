@@ -23,32 +23,26 @@ same window browses and controls Spotify.
 
 ## Setup
 
-### If the app ships with a Client ID (seamless)
+**Nothing to configure.** That's the whole point:
 
-When the binary is built with `SPOTIFY_CLIENT_ID` baked in, login is one click:
-press **Log in with Spotify**, sign in on spotify.com in the browser that opens,
-and come back. No dashboard setup, no pasting.
+```sh
+cargo run --release
+```
 
-Maintainers build it that way with:
+Press **Log in with Spotify**. Your browser opens Spotify's own sign-in page;
+approve the permissions and come back. The app remembers you next time.
+
+The app uses the public librespot OAuth client, so you don't need a Spotify
+developer account, a Client ID, or a redirect URI. If you *want* your own
+Spotify app instead (for example to control quotas), register one with the
+redirect URI `http://127.0.0.1:5588/login` and build with:
 
 ```sh
 SPOTIFY_CLIENT_ID=<your app's client id> cargo build --release
 ```
 
-The Spotify app used must have this redirect URI registered:
-`http://127.0.0.1:8888/callback`.
-
-### If it doesn't (manual)
-
-1. Create an app at [developer.spotify.com/dashboard](https://developer.spotify.com/dashboard).
-2. In the app settings, add the redirect URI `http://127.0.0.1:8888/callback`.
-3. Run the app, paste your **Client ID** on the login screen (behind
-   "Use a different Spotify app" once one is configured) and press
-   "Log in with Spotify".
-
-Either way, no client secret is needed: the app uses the Authorization Code
-flow with PKCE. A Spotify Premium account is required for playback (Spotify's
-rule, not ours).
+A Spotify Premium account is required for playback (Spotify's rule, not ours);
+free accounts can still browse, search and manage playlists.
 
 ## Usage notes
 
