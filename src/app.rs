@@ -72,6 +72,7 @@ pub struct App {
     volume: f32,
     volume_dragging: bool,
     seek_preview: Option<f64>,
+    last_play_uri: Option<String>,
     last_playback_poll: Instant,
 
     status: Option<Toast>,
@@ -121,6 +122,7 @@ impl App {
             volume: 70.0,
             volume_dragging: false,
             seek_preview: None,
+            last_play_uri: None,
             last_playback_poll: Instant::now(),
             status: None,
         }
@@ -296,6 +298,20 @@ impl App {
             Some(p) if p.is_playing => self.backend.send(Cmd::Pause),
             _ => self.backend.send(Cmd::Resume),
         }
+    }
+
+    /// Remembers what we tried to play, so a Free account can be offered the
+    /// "open in Spotify" fallback if the API refuses playback.
+    fn send_play_uris(&mut self, uris: Vec<String>, offset_uri: Option<String>) {
+        if let Some(uri) = offset_uri.clone().or_else(|| uris.first().cloned()) {
+            self.last_play_uri = Some(uri);
+        }
+        self.backend.send(Cmd::PlayUris { uris, offset_uri });
+    }
+
+    fn send_play_context(&mut self, uri: String) {
+        self.last_play_uri = Some(uri.clone());
+        self.backend.send(Cmd::PlayContext(uri));
     }
 
     fn shortcuts(&mut self, ctx: &egui::Context) {
@@ -498,6 +514,20 @@ impl App {
                         .size(10.0)
                         .color(MUTED),
                     );
+                    if let Some(uri) = &self.last_play_uri
+                        && ui
+                            .add(
+                                egui::Button::new(
+                                    RichText::new("Play it in the Spotify app")
+                                        .size(10.0)
+                                        .color(ACCENT),
+                                )
+                                .frame(false),
+                            )
+                            .clicked()
+                    {
+                        let _ = webbrowser::open(uri);
+                    }
                 }
 
                 ui.add_space(12.0);
@@ -894,10 +924,7 @@ impl App {
                     }
                     if let Some(uri) = play {
                         let uris = self.search.tracks.iter().map(|t| t.uri.clone()).collect();
-                        self.backend.send(Cmd::PlayUris {
-                            uris,
-                            offset_uri: Some(uri),
-                        });
+                        self.send_play_uris(uris, Some(uri));
                     }
                 }
 
@@ -910,7 +937,7 @@ impl App {
                         }
                     }
                     if let Some(uri) = play {
-                        self.backend.send(Cmd::PlayContext(uri));
+                        self.send_play_context(uri);
                     }
                 }
 
@@ -923,7 +950,7 @@ impl App {
                         }
                     }
                     if let Some(uri) = play {
-                        self.backend.send(Cmd::PlayContext(uri));
+                        self.send_play_context(uri);
                     }
                 }
             });
@@ -958,7 +985,7 @@ impl App {
                         .corner_radius(CornerRadius::same(18))
                         .min_size(Vec2::new(84.0, 32.0));
                 if ui.add(play_button).clicked() {
-                    self.backend.send(Cmd::PlayContext(playlist.uri.clone()));
+                    self.send_play_context(playlist.uri.clone());
                 }
             });
         });
@@ -982,10 +1009,7 @@ impl App {
                 }
                 if let Some(uri) = play {
                     let uris = self.tracks.iter().map(|t| t.uri.clone()).collect();
-                    self.backend.send(Cmd::PlayUris {
-                        uris,
-                        offset_uri: Some(uri),
-                    });
+                    self.send_play_uris(uris, Some(uri));
                 }
                 if !self.loading_tracks && self.tracks_total as usize > self.tracks.len() {
                     ui.add_space(6.0);
@@ -1027,10 +1051,7 @@ impl App {
                         .min_size(Vec2::new(84.0, 32.0));
                 if ui.add(play_button).clicked() {
                     let uris = self.liked_tracks.iter().map(|t| t.uri.clone()).collect();
-                    self.backend.send(Cmd::PlayUris {
-                        uris,
-                        offset_uri: None,
-                    });
+                    self.send_play_uris(uris, None);
                 }
             });
         });
@@ -1054,10 +1075,7 @@ impl App {
                 }
                 if let Some(uri) = play {
                     let uris = self.liked_tracks.iter().map(|t| t.uri.clone()).collect();
-                    self.backend.send(Cmd::PlayUris {
-                        uris,
-                        offset_uri: Some(uri),
-                    });
+                    self.send_play_uris(uris, Some(uri));
                 }
                 if !self.loading_liked && self.liked_total as usize > self.liked_tracks.len() {
                     ui.add_space(6.0);
