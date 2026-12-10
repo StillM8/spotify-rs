@@ -1,0 +1,17 @@
+[package]
+name = "spotify-rs"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+anyhow = "1.0.105"
+chrono = "0.4.45"
+dirs = "7.0.0"
+eframe = "0.38.0"
+librespot = { version = "0.8.0", default-features = false, features = ["native-tls", "rodio-backend"] }
+rspotify = "0.16.1"
+serde = "1.0.230"
+serde_json = "1.0.157"
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "sync", "time"] }
+url = "2.5.9"
+webbrowser = "1.2.8"
