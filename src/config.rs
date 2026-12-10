@@ -9,6 +9,15 @@ use serde::{Deserialize, Serialize};
 
 pub const DEFAULT_REDIRECT_URI: &str = "http://127.0.0.1:8888/callback";
 
+/// Client ID baked in at build time so users only have to click "Log in".
+///
+/// Set it when building: `SPOTIFY_CLIENT_ID=... cargo build --release`.
+/// Without it the login screen falls back to asking for a Client ID.
+pub const BUILTIN_CLIENT_ID: &str = match option_env!("SPOTIFY_CLIENT_ID") {
+    Some(id) => id,
+    None => "",
+};
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct AppConfig {
     pub client_id: String,

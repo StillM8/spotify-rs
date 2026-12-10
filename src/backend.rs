@@ -845,7 +845,12 @@ fn handle_callback_request(stream: &mut TcpStream) -> Option<Result<(String, Str
             stream,
             200,
             "Login failed",
-            &format!("<h1>Login failed</h1><p>{error}</p>"),
+            &format!(
+                "<div class=\"badge\">✕</div><h1>Login failed</h1>\
+                 <p>{}</p><p>Return to Spotify-rs and try again.</p>",
+                html_escape(error)
+            ),
+            false,
         );
         return Some(Err(format!("Spotify authorization failed: {error}")));
     }
@@ -854,7 +859,9 @@ fn handle_callback_request(stream: &mut TcpStream) -> Option<Result<(String, Str
             stream,
             200,
             "Login complete",
-            "<h1>You're logged in</h1><p>You can close this tab and go back to Spotify-rs.</p>",
+            "<div class=\"badge\">✓</div><h1>You're logged in</h1>\
+             <p>You can close this tab and return to Spotify-rs.</p>",
+            true,
         );
         return Some(Ok((
             code.clone(),
@@ -862,17 +869,32 @@ fn handle_callback_request(stream: &mut TcpStream) -> Option<Result<(String, Str
         )));
     }
 
-    respond(stream, 404, "Not found", "<h1>Not found</h1>");
+    respond(stream, 404, "Not found", "<h1>Not found</h1>", false);
     None
 }
 
-fn respond(stream: &mut TcpStream, status: u16, title: &str, body: &str) {
+fn respond(stream: &mut TcpStream, status: u16, title: &str, body: &str, success: bool) {
     let reason = if status == 200 { "OK" } else { "Not Found" };
+    let class = if success { "ok" } else { "fail" };
     let html = format!(
-        "<!doctype html><html><head><meta charset=\"utf-8\"><title>{title}</title>\
-         <style>body{{background:#121212;color:#eee;font-family:sans-serif;display:flex;\
-         align-items:center;justify-content:center;height:100vh;margin:0;text-align:center}}\
-         h1{{color:#1DB954}}</style></head><body><main>{body}</main></body></html>"
+        "<!doctype html><html><head><meta charset=\"utf-8\">\
+         <meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\
+         <title>{title}</title><style>\
+         :root{{color-scheme:dark}}\
+         body{{background:#121212;color:#fff;font-family:-apple-system,'Circular',\
+         Helvetica,Arial,sans-serif;display:flex;align-items:center;justify-content:center;\
+         min-height:100vh;margin:0}}\
+         .card{{max-width:420px;padding:48px 32px;text-align:center}}\
+         .badge{{width:72px;height:72px;border-radius:50%;display:flex;align-items:center;\
+         justify-content:center;margin:0 auto 28px;font-size:36px;font-weight:700}}\
+         .ok .badge{{background:#1DB954;color:#000}}\
+         .fail .badge{{background:#e94c4c;color:#fff}}\
+         h1{{font-size:26px;margin:0 0 10px;letter-spacing:-.02em}}\
+         p{{color:#a7a7a7;font-size:14px;line-height:1.6;margin:0 0 6px}}\
+         .logo{{margin-top:40px;font-weight:700;font-size:12px;letter-spacing:.12em;\
+         color:#1DB954}}\
+         </style></head><body><main class=\"card {class}\">{body}\
+         <div class=\"logo\">SPOTIFY-RS</div></main></body></html>"
     );
     let _ = write!(
         stream,
@@ -883,10 +905,22 @@ fn respond(stream: &mut TcpStream, status: u16, title: &str, body: &str) {
     let _ = stream.flush();
 }
 
+fn html_escape(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
 #[cfg(test)]
 mod tests {
-    use super::parse_context_uri;
+    use super::{html_escape, parse_context_uri};
     use rspotify::model::PlayContextId;
+
+    #[test]
+    fn escapes_html() {
+        assert_eq!(html_escape("<script>\"&"), "&lt;script&gt;&quot;&amp;");
+    }
 
     #[test]
     fn parses_context_uris() {

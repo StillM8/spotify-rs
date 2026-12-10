@@ -39,6 +39,7 @@ pub struct App {
     redirect_uri: String,
     auth_url: Option<String>,
     logging_in: bool,
+    show_advanced: bool,
 
     logged_in: bool,
     user_name: String,
@@ -79,14 +80,21 @@ impl App {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         crate::theme::apply(&cc.egui_ctx);
         let cfg = AppConfig::load();
+        let builtin = crate::config::BUILTIN_CLIENT_ID;
+        let client_id = if cfg.client_id.trim().is_empty() {
+            builtin.to_string()
+        } else {
+            cfg.client_id.clone()
+        };
         let backend = Backend::spawn(cc.egui_ctx.clone());
         Self {
             backend,
-            client_id: cfg.client_id.clone(),
+            client_id,
             redirect_uri: cfg.redirect_uri.clone(),
             cfg,
             auth_url: None,
             logging_in: false,
+            show_advanced: false,
             logged_in: false,
             user_name: String::new(),
             view: View::Home,
@@ -334,27 +342,29 @@ impl App {
                         });
 
                         ui.add_space(22.0);
-                        text_field(
-                            ui,
-                            "CLIENT ID",
-                            &mut self.client_id,
-                            "Paste your Spotify app Client ID",
-                        );
-                        ui.add_space(10.0);
-                        text_field(ui, "REDIRECT URI", &mut self.redirect_uri, "");
-                        ui.add_space(6.0);
-                        ui.label(
-                            RichText::new(
-                                "Add this exact redirect URI to your app \
-                                 (developer.spotify.com/dashboard).",
-                            )
-                            .size(11.0)
-                            .color(MUTED),
-                        );
+                        if self.show_advanced || self.client_id.trim().is_empty() {
+                            text_field(
+                                ui,
+                                "CLIENT ID",
+                                &mut self.client_id,
+                                "Paste your Spotify app Client ID",
+                            );
+                            ui.add_space(10.0);
+                            text_field(ui, "REDIRECT URI", &mut self.redirect_uri, "");
+                            ui.add_space(6.0);
+                            ui.label(
+                                RichText::new(
+                                    "Add this exact redirect URI to your app \
+                                     (developer.spotify.com/dashboard).",
+                                )
+                                .size(11.0)
+                                .color(MUTED),
+                            );
+                            ui.add_space(18.0);
+                        }
 
-                        ui.add_space(18.0);
                         let label = if self.logging_in {
-                            "Waiting for browser…"
+                            "Waiting for Spotify…"
                         } else {
                             "Log in with Spotify"
                         };
@@ -372,12 +382,22 @@ impl App {
                         }
 
                         if self.logging_in {
-                            ui.add_space(10.0);
-                            ui.horizontal(|ui| {
+                            ui.add_space(12.0);
+                            ui.vertical_centered(|ui| {
                                 ui.spinner();
+                                ui.add_space(4.0);
                                 ui.label(
-                                    RichText::new("Complete the login in your browser")
+                                    RichText::new("Finish signing in to Spotify in your browser")
                                         .size(12.0)
+                                        .color(MUTED),
+                                );
+                            });
+                        } else if self.auth_url.is_none() {
+                            ui.add_space(8.0);
+                            ui.vertical_centered(|ui| {
+                                ui.label(
+                                    RichText::new("You'll sign in on spotify.com in your browser.")
+                                        .size(11.0)
                                         .color(MUTED),
                                 );
                             });
@@ -394,6 +414,36 @@ impl App {
                                     .truncate(),
                             );
                         }
+
+                        ui.add_space(10.0);
+                        ui.vertical_centered(|ui| {
+                            if self.show_advanced {
+                                if ui
+                                    .add(
+                                        egui::Button::new(
+                                            RichText::new("Back").size(10.0).color(MUTED),
+                                        )
+                                        .frame(false),
+                                    )
+                                    .clicked()
+                                {
+                                    self.show_advanced = false;
+                                }
+                            } else if !self.client_id.trim().is_empty()
+                                && ui
+                                    .add(
+                                        egui::Button::new(
+                                            RichText::new("Use a different Spotify app")
+                                                .size(10.0)
+                                                .color(MUTED),
+                                        )
+                                        .frame(false),
+                                    )
+                                    .clicked()
+                            {
+                                self.show_advanced = true;
+                            }
+                        });
                     });
             });
     }
