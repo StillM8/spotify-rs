@@ -33,6 +33,12 @@ pub fn open(uri: &str) -> io::Result<()> {
     handoff(uri, open_native, webbrowser::open)
 }
 
+/// Explicit browser action for cases where the OS accepted a native link but no client appeared.
+#[allow(dead_code)]
+pub fn open_web(uri: &str) -> io::Result<()> {
+    handoff(uri, |_| false, webbrowser::open)
+}
+
 #[cfg(target_os = "linux")]
 fn open_native(uri: &str) -> bool {
     let handler = std::process::Command::new("xdg-mime")

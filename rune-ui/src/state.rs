@@ -1,0 +1,408 @@
+use crate::backend::{Backend, Cmd, Ev, RepeatMode};
+use crate::config::{AppConfig, BUILTIN_CLIENT_ID};
+use crate::model::*;
+use rune::TextEdit;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Page {
+    #[default]
+    Home,
+    Search,
+    Playlist,
+    Liked,
+    Queue,
+}
+
+pub struct State {
+    pub backend: Option<Backend>,
+    pub demo: bool,
+    pub page: Page,
+    pub account: Option<String>,
+    pub logging_in: bool,
+    pub advanced: bool,
+    pub client_id: TextEdit,
+    pub redirect: TextEdit,
+    pub login_url: Option<String>,
+    pub query: TextEdit,
+    pub searched: bool,
+    pub pending: bool,
+    pub status: String,
+    pub playlists: Vec<PlaylistView>,
+    pub selected: Option<PlaylistView>,
+    pub tracks: Vec<TrackView>,
+    pub tracks_total: u32,
+    pub liked: Vec<TrackView>,
+    pub liked_total: u32,
+    pub results: SearchResults,
+    pub current: Option<TrackView>,
+    pub queue: Vec<TrackView>,
+    pub playback: Option<PlaybackView>,
+    pub devices: Vec<DeviceView>,
+    pub devices_open: bool,
+    pub premium: bool,
+    pub refresh_at: f64,
+    pub shuffle: bool,
+    pub repeat: RepeatMode,
+    pub last_uri: Option<String>,
+}
+
+impl State {
+    pub fn new() -> Self {
+        let cfg = AppConfig::load();
+        Self {
+            backend: None,
+            demo: false,
+            page: Page::Home,
+            account: None,
+            logging_in: false,
+            advanced: false,
+            client_id: TextEdit::new(if cfg.client_id.is_empty() {
+                BUILTIN_CLIENT_ID.into()
+            } else {
+                cfg.client_id
+            }),
+            redirect: TextEdit::new(cfg.redirect_uri),
+            login_url: None,
+            query: TextEdit::new(""),
+            searched: false,
+            pending: false,
+            status: String::new(),
+            playlists: vec![],
+            selected: None,
+            tracks: vec![],
+            tracks_total: 0,
+            liked: vec![],
+            liked_total: 0,
+            results: SearchResults::default(),
+            current: None,
+            queue: vec![],
+            playback: None,
+            devices: vec![],
+            devices_open: false,
+            premium: false,
+            refresh_at: 0.,
+            shuffle: false,
+            repeat: RepeatMode::Off,
+            last_uri: None,
+        }
+    }
+
+    pub fn send(&self, cmd: Cmd) {
+        if let Some(backend) = &self.backend {
+            backend.send(cmd);
+        }
+    }
+
+    pub fn login(&mut self) {
+        if self.logging_in || self.demo {
+            return;
+        }
+        let client_id = self.client_id.text.trim().to_owned();
+        let redirect_uri = self.redirect.text.trim().to_owned();
+        if client_id.is_empty() {
+            self.status = "Enter a Spotify client ID.".into();
+            return;
+        }
+        let valid = url::Url::parse(&redirect_uri).is_ok_and(|u| {
+            u.scheme() == "http"
+                && u.host_str() == Some("127.0.0.1")
+                && u.port().is_some()
+                && u.username().is_empty()
+                && u.password().is_none()
+                && u.query().is_none()
+                && u.fragment().is_none()
+                && u.path() != "/"
+        });
+        if !valid {
+            self.status = "Use a registered 127.0.0.1 callback with a port and path.".into();
+            return;
+        }
+        self.logging_in = true;
+        self.login_url = None;
+        self.status = "Continue on Spotify’s sign-in page.".into();
+        self.send(Cmd::Login {
+            client_id,
+            redirect_uri,
+        });
+    }
+
+    pub fn navigate(&mut self, page: Page) {
+        self.page = page;
+        self.pending = false;
+        if self.demo {
+            if page == Page::Liked {
+                self.liked = demo_tracks();
+                self.liked_total = self.liked.len() as u32;
+            }
+            if page == Page::Queue {
+                let t = demo_tracks();
+                self.current = t.first().cloned();
+                self.queue = t.into_iter().skip(1).collect();
+            }
+            return;
+        }
+        match page {
+            Page::Liked if self.liked.is_empty() => {
+                self.pending = true;
+                self.send(Cmd::LoadLiked { offset: 0 });
+            }
+            Page::Queue => {
+                self.pending = true;
+                self.send(Cmd::LoadQueue);
+            }
+            _ => {}
+        }
+    }
+
+    pub fn search(&mut self) {
+        let query = self.query.text.trim().to_owned();
+        if query.is_empty() {
+            return;
+        }
+        self.page = Page::Search;
+        self.searched = true;
+        if self.demo {
+            self.results = SearchResults {
+                tracks: demo_tracks(),
+                albums: vec![AlbumView {
+                    name: "Hurry Up, We're Dreaming".into(),
+                    artists: "M83".into(),
+                    uri: "spotify:album:6EB14IXV5oyOiItGBv7uI9".into(),
+                }],
+                artists: vec![ArtistView {
+                    name: "M83".into(),
+                    uri: "spotify:artist:63MQldklfxkjYDoUE4Tppz".into(),
+                }],
+            };
+        } else {
+            self.pending = true;
+            self.send(Cmd::Search(query));
+        }
+    }
+
+    pub fn select_playlist(&mut self, playlist: PlaylistView) {
+        let id = playlist.id.clone();
+        self.tracks_total = playlist.track_count;
+        self.selected = Some(playlist);
+        self.page = Page::Playlist;
+        if self.demo {
+            self.tracks = demo_tracks();
+            self.tracks_total = self.tracks.len() as u32;
+        } else {
+            self.tracks.clear();
+            self.pending = true;
+            self.send(Cmd::LoadPlaylist { id, offset: 0 });
+        }
+    }
+
+    pub fn more(&mut self) {
+        if self.pending || self.demo {
+            return;
+        }
+        let cmd = match self.page {
+            Page::Liked if (self.liked.len() as u32) < self.liked_total => Cmd::LoadLiked {
+                offset: self.liked.len() as u32,
+            },
+            Page::Playlist if (self.tracks.len() as u32) < self.tracks_total => {
+                let Some(p) = &self.selected else {
+                    return;
+                };
+                Cmd::LoadPlaylist {
+                    id: p.id.clone(),
+                    offset: self.tracks.len() as u32,
+                }
+            }
+            _ => return,
+        };
+        self.pending = true;
+        self.send(cmd);
+    }
+
+    pub fn open(&mut self, uri: String) {
+        self.last_uri = Some(uri.clone());
+        if self.demo {
+            self.status = "In the live app this opens Spotify.".into();
+        } else if let Some(b) = &self.backend {
+            b.open_spotify(&uri);
+        }
+    }
+
+    pub fn open_web(&mut self) {
+        let uri = self.last_uri.clone().unwrap_or_else(|| "spotify:".into());
+        if self.demo {
+            self.status = "In the live app this opens Spotify Web Player.".into();
+        } else if let Some(b) = &self.backend {
+            b.open_spotify_web(&uri);
+        }
+    }
+
+    pub fn play_selection(&mut self, index: usize) {
+        let list = match self.page {
+            Page::Search => &self.results.tracks,
+            Page::Playlist => &self.tracks,
+            Page::Liked => &self.liked,
+            Page::Queue => &self.queue,
+            _ => return,
+        };
+        let Some(item) = list.get(index) else {
+            return;
+        };
+        let uri = item.uri.clone();
+        if self.premium && !self.demo {
+            let uris = list.iter().map(|t| t.uri.clone()).collect();
+            self.last_uri = Some(uri.clone());
+            self.send(Cmd::PlayUris {
+                uris,
+                offset_uri: Some(uri),
+            });
+        } else {
+            self.open(uri);
+        }
+    }
+
+    pub fn play_context(&mut self, uri: String) {
+        if self.premium && !self.demo {
+            self.last_uri = Some(uri.clone());
+            self.send(Cmd::PlayContext(uri));
+        } else {
+            self.open(uri);
+        }
+    }
+
+    pub fn receive(&mut self) -> bool {
+        let mut changed = false;
+        while let Some(ev) = self.backend.as_mut().and_then(|b| b.rx.try_recv().ok()) {
+            changed = true;
+            match ev {
+                Ev::AuthUrl(url) => self.login_url = Some(url),
+                Ev::LoggedIn(name) => {
+                    self.account = Some(name);
+                    self.logging_in = false;
+                    self.login_url = None;
+                    self.page = Page::Home;
+                    self.status.clear();
+                }
+                Ev::LoggedOut => {
+                    let backend = self.backend.take();
+                    *self = Self::new();
+                    self.backend = backend;
+                }
+                Ev::PlayerReady => self.premium = true,
+                Ev::NeedsPremium => self.premium = false,
+                Ev::RateLimited => self.advanced = true,
+                Ev::Playlists(list) => self.playlists = list,
+                Ev::PlaylistTracks {
+                    playlist_id,
+                    tracks,
+                    total,
+                    offset,
+                } => {
+                    if self.selected.as_ref().is_some_and(|p| p.id == playlist_id) {
+                        if offset == 0 {
+                            self.tracks = tracks;
+                        } else {
+                            self.tracks.extend(tracks);
+                        }
+                        self.tracks_total = total;
+                        if self.page == Page::Playlist {
+                            self.pending = false;
+                        }
+                    }
+                }
+                Ev::Liked {
+                    tracks,
+                    total,
+                    offset,
+                } => {
+                    if offset == 0 {
+                        self.liked = tracks;
+                    } else {
+                        self.liked.extend(tracks);
+                    }
+                    self.liked_total = total;
+                    if self.page == Page::Liked {
+                        self.pending = false;
+                    }
+                }
+                Ev::Queue { current, upcoming } => {
+                    self.current = current;
+                    self.queue = upcoming;
+                    if self.page == Page::Queue {
+                        self.pending = false;
+                    }
+                }
+                Ev::Search(results) => {
+                    self.results = results;
+                    if self.page == Page::Search {
+                        self.pending = false;
+                    }
+                }
+                Ev::Playback(playback) => self.playback = playback,
+                Ev::Devices(devices) => self.devices = devices,
+                Ev::Status(message) => self.status = message,
+                Ev::Error(message) => {
+                    self.status = message;
+                    self.pending = false;
+                    self.logging_in = false;
+                }
+            }
+        }
+        changed
+    }
+
+    pub fn seed(&mut self) {
+        self.demo = true;
+        self.account = Some("Demo account".into());
+        self.playlists = [
+            ("Late Night Mix", "4wNEecnVDip4K7EYi9CqPS"),
+            ("Deep Focus", "37i9dQZF1DWZeKCadgRdKQ"),
+            ("Weekend Favorites", "37i9dQZF1DXcBWIGoYBM5M"),
+            ("Long Drive", "37i9dQZF1DX1dBlCSu3br8"),
+        ]
+        .iter()
+        .map(|(name, id)| PlaylistView {
+            id: id.to_string(),
+            uri: format!("spotify:playlist:{id}"),
+            name: name.to_string(),
+            owner: "Demo account".into(),
+            track_count: 4,
+        })
+        .collect();
+    }
+}
+
+fn demo_tracks() -> Vec<TrackView> {
+    [
+        (
+            "Midnight City",
+            "M83",
+            "Hurry Up, We're Dreaming",
+            244000,
+            "1eyzqe2QqGZUmfcPZtrIyt",
+        ),
+        ("Intro", "The xx", "xx", 127000, "2UsrT8Diz2dyJk8oUju0Kq"),
+        (
+            "A Real Hero",
+            "College, Electric Youth",
+            "A Real Hero",
+            267000,
+            "4URvLmGeKUV3Q69fTanNHs",
+        ),
+        (
+            "Nightcall",
+            "Kavinsky",
+            "OutRun",
+            258000,
+            "0U0ldCRmgCqhVvD6ksG63j",
+        ),
+    ]
+    .iter()
+    .map(|(name, artists, album, duration_ms, id)| TrackView {
+        name: name.to_string(),
+        artists: artists.to_string(),
+        album: album.to_string(),
+        duration_ms: *duration_ms,
+        uri: format!("spotify:track:{id}"),
+    })
+    .collect()
+}

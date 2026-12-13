@@ -6,10 +6,10 @@
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::{Result, anyhow, bail};
-use eframe::egui;
 use librespot::{
     connect::{ConnectConfig, Spirc},
     core::{
@@ -40,6 +40,8 @@ use crate::config::AppConfig;
 use crate::model::{
     AlbumView, ArtistView, DeviceView, PlaybackView, PlaylistView, SearchResults, TrackView,
 };
+
+type Wake = Arc<dyn Fn() + Send + Sync>;
 
 /// Repeat mode, cycled by the UI.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -134,12 +136,13 @@ pub struct Backend {
     tx: mpsc::UnboundedSender<Cmd>,
     pub rx: mpsc::UnboundedReceiver<Ev>,
     events: mpsc::UnboundedSender<Ev>,
-    wake: egui::Context,
+    wake: Wake,
 }
 
 impl Backend {
     /// Starts the backend thread and restores a cached session if possible.
-    pub fn spawn(ctx: egui::Context) -> Self {
+    pub fn spawn(wake: impl Fn() + Send + Sync + 'static) -> Self {
+        let wake: Wake = Arc::new(wake);
         if let Some(parent) = AppConfig::token_cache_path().parent() {
             let _ = std::fs::create_dir_all(parent);
         }
@@ -147,7 +150,7 @@ impl Backend {
         let (ev_tx, ev_rx) = mpsc::unbounded_channel();
 
         let events = ev_tx.clone();
-        let wake = ctx.clone();
+        let worker_wake = wake.clone();
         std::thread::Builder::new()
             .name("spotify-backend".into())
             .spawn(move || {
@@ -162,7 +165,7 @@ impl Backend {
                         device_id: None,
                         player: None,
                         evs: ev_tx,
-                        wake: ctx,
+                        wake: worker_wake,
                     };
                     worker.restore_session().await;
                     while let Some(cmd) = cmd_rx.recv().await {
@@ -184,13 +187,22 @@ impl Backend {
         let _ = self.tx.send(cmd);
     }
     pub fn open_spotify(&self, uri: &str) {
+        self.launch_spotify(uri, crate::spotify_link::open);
+    }
+
+    #[allow(dead_code)]
+    pub fn open_spotify_web(&self, uri: &str) {
+        self.launch_spotify(uri, crate::spotify_link::open_web);
+    }
+
+    fn launch_spotify(&self, uri: &str, opener: fn(&str) -> std::io::Result<()>) {
         let (uri, events, wake) = (uri.to_owned(), self.events.clone(), self.wake.clone());
         std::thread::spawn(move || {
-            if crate::spotify_link::open(&uri).is_err() {
+            if opener(&uri).is_err() {
                 let _ = events.send(Ev::Error(
                     "Couldn't open Spotify. Check your browser or desktop app.".into(),
                 ));
-                wake.request_repaint();
+                wake();
             }
         });
     }
@@ -201,7 +213,7 @@ struct Worker {
     device_id: Option<String>,
     player: Option<PlayerHandle>,
     evs: mpsc::UnboundedSender<Ev>,
-    wake: egui::Context,
+    wake: Wake,
 }
 
 /// The in-app Spotify Connect device powered by librespot.
@@ -212,7 +224,7 @@ struct PlayerHandle {
 impl Worker {
     fn emit(&self, ev: Ev) {
         let _ = self.evs.send(ev);
-        self.wake.request_repaint();
+        (self.wake)();
     }
 
     fn client(&self) -> Result<&AuthCodePkceSpotify> {
@@ -546,6 +558,12 @@ impl Worker {
             )
         };
 
+        if albums.is_err()
+            && artists.is_err()
+            && let Err(err) = &tracks
+        {
+            bail!("Spotify search unavailable: {err}");
+        }
         let mut results = SearchResults::default();
         if let Ok(rspotify::model::SearchResult::Tracks(page)) = tracks {
             results.tracks = page.items.iter().filter_map(track_view).collect();
@@ -755,6 +773,7 @@ fn build_client(cfg: &AppConfig) -> AuthCodePkceSpotify {
             "user-read-email",
             "user-read-playback-state",
             "user-modify-playback-state",
+            "user-library-read",
             "playlist-read-private",
             "playlist-read-collaborative",
             "user-read-private"

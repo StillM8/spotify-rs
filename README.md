@@ -74,3 +74,9 @@ src/
 ├── model.rs    plain view models shared by UI and backend
 └── theme.rs    Spotify-inspired dark theme
 ```
+
+## Rune desktop edition
+
+The native Rune frontend lives in [rune-ui](rune-ui/README.md). Start it from this directory with
+`cargo run --locked --manifest-path rune-ui/Cargo.toml`, or add `-- --demo` for an account-free preview.
+The original `cargo run --locked` still opens the egui version.

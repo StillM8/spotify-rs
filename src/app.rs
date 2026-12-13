@@ -88,7 +88,8 @@ impl App {
         } else {
             cfg.client_id.clone()
         };
-        let backend = Backend::spawn(cc.egui_ctx.clone());
+        let ctx = cc.egui_ctx.clone();
+        let backend = Backend::spawn(move || ctx.request_repaint());
         Self {
             backend,
             client_id,
