@@ -1,10 +1,7 @@
-#[path = "../../src/backend.rs"]
 mod backend;
-#[path = "../../src/config.rs"]
 mod config;
-#[path = "../../src/model.rs"]
+mod local_audio;
 mod model;
-#[path = "../../src/spotify_link.rs"]
 mod spotify_link;
 mod state;
 mod view;
@@ -15,15 +12,36 @@ use std::time::Duration;
 
 fn main() {
     rune::run(AppSpec::<State> {
-        min_size: Some((820., 560.)),
+        min_size: Some((740., 550.)),
+        on_key: Some(|s, event, _| {
+            if event.is_command(' ') && !event.mods.shift {
+                if s.page == state::Page::Local && s.local_audio.snapshot().path.is_some() {
+                    s.local_audio.toggle();
+                    return true;
+                }
+                if s.premium {
+                    s.toggle_spotify();
+                    return true;
+                }
+            }
+            false
+        }),
         setup: Some(|s, wake| {
             if !s.demo {
                 s.backend = Some(backend::Backend::spawn(move || wake()));
             }
         }),
         poll: Some(|s, now, tx: &mut Tx| {
-            let changed = s.receive();
+            let mut changed = s.receive() | s.local_audio.poll();
+            let local = s.local_audio.snapshot();
+            if local.loading || local.playing || s.page == state::Page::Local {
+                tx.wake_after(Duration::from_millis(100));
+            }
             if s.premium {
+                if s.playback.as_ref().is_some_and(|p| p.is_playing) {
+                    tx.wake_after(Duration::from_millis(100));
+                    changed |= s.page != state::Page::Local;
+                }
                 if now >= s.refresh_at {
                     s.send(backend::Cmd::RefreshPlayback);
                     s.refresh_at = now + 3.;
@@ -35,6 +53,10 @@ fn main() {
         scenes: &[
             ("login", |s| s.demo = true),
             ("home", |s| s.seed()),
+            ("local", |s| {
+                s.demo = true;
+                s.navigate(state::Page::Local);
+            }),
             ("playlist", |s| {
                 s.seed();
                 s.select_playlist(s.playlists[0].clone());
@@ -64,8 +86,19 @@ fn main() {
 
 fn initial_state() -> State {
     let mut state = State::new();
-    if std::env::args_os().any(|arg| arg == "--demo") {
-        state.seed();
+    let mut args = std::env::args_os().skip(1);
+    while let Some(arg) = args.next() {
+        if arg == "--demo" {
+            state.seed();
+        } else if arg == "--local-file" {
+            if let Some(path) = args.next() {
+                state.demo = true; // Never load Spotify credentials for a local-only launch.
+                state.navigate(state::Page::Local);
+                state.local_path = rune::TextEdit::new(path.to_string_lossy());
+                state.local_audio.open(std::path::PathBuf::from(path));
+            }
+            break;
+        }
     }
     state
 }
@@ -77,7 +110,9 @@ mod navigation_tests {
     use state::Page;
 
     fn click(rt: &mut Runtime<State>, key: &str) {
-        rt.frame(1.0 / 60.0);
+        for _ in 0..21 {
+            rt.frame(1.0 / 60.0);
+        }
         let (x, y) = rt.find(key).unwrap_or_else(|| panic!("missing {key}"));
         rt.pointer_down(x, y);
         rt.pointer_up(x, y);
@@ -135,7 +170,9 @@ mod navigation_tests {
         assert!(rt.find("sign-in").is_some());
         click(&mut rt, "guest");
         assert_eq!(rt.state.last_uri.as_deref(), Some("spotify:"));
-        click(&mut rt, "login-web");
         assert!(rt.state.status.contains("Web Player"));
+        click(&mut rt, "login-web");
+        assert_eq!(rt.state.page, Page::Local);
+        assert!(rt.find("local-path").is_some());
     }
 }

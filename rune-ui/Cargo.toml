@@ -9,21 +9,10 @@ chrono = "0.4.45"
 dirs = "7.0.0"
 librespot = { version = "0.8.0", default-features = false, features = ["native-tls", "rodio-backend"] }
 rspotify = "0.16.1"
+rodio = { version = "0.21.1", default-features = false, features = ["playback", "flac", "mp3"] }
 serde = "1.0.230"
 serde_json = "1.0.157"
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "sync", "time"] }
 url = "2.5.9"
 webbrowser = "1.2.8"
 rune = { git = "https://github.com/anomalyco/rune", rev = "ea50a8f3227a95d7dbbe3b8792b519f5c5bad5b0", default-features = false, features = ["accessibility", "dbus", "embedded-fonts", "metal-backend", "x11", "tooling"] }
-[patch.crates-io]
-wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "ea50a8f3227a95d7dbbe3b8792b519f5c5bad5b0" }
-naga = { git = "https://github.com/anomalyco/rune", rev = "ea50a8f3227a95d7dbbe3b8792b519f5c5bad5b0" }
-winit = { git = "https://github.com/anomalyco/rune", rev = "ea50a8f3227a95d7dbbe3b8792b519f5c5bad5b0" }
-sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "ea50a8f3227a95d7dbbe3b8792b519f5c5bad5b0" }
-parley_engine = { git = "https://github.com/anomalyco/rune", rev = "ea50a8f3227a95d7dbbe3b8792b519f5c5bad5b0" }
-[profile.dev]
-debug = 0
-
-# Rune is a large renderer; smaller units limit peak memory on developer machines.
-[profile.dev.package.rune]
-codegen-units = 256

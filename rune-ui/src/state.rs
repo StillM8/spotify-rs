@@ -1,5 +1,5 @@
 use crate::backend::{Backend, Cmd, Ev, RepeatMode};
-use crate::config::{AppConfig, BUILTIN_CLIENT_ID};
+use crate::config::{AppConfig, BUILTIN_CLIENT_ID, usable_client_id};
 use crate::model::*;
 use rune::TextEdit;
 
@@ -11,6 +11,7 @@ pub enum Page {
     Playlist,
     Liked,
     Queue,
+    Local,
 }
 
 pub struct State {
@@ -37,6 +38,8 @@ pub struct State {
     pub current: Option<TrackView>,
     pub queue: Vec<TrackView>,
     pub playback: Option<PlaybackView>,
+    pub playback_at: Option<std::time::Instant>,
+    pub scrub: Option<(&'static str, u32)>,
     pub devices: Vec<DeviceView>,
     pub devices_open: bool,
     pub premium: bool,
@@ -44,6 +47,8 @@ pub struct State {
     pub shuffle: bool,
     pub repeat: RepeatMode,
     pub last_uri: Option<String>,
+    pub local_audio: crate::local_audio::LocalAudio,
+    pub local_path: TextEdit,
 }
 
 impl State {
@@ -56,7 +61,7 @@ impl State {
             account: None,
             logging_in: false,
             advanced: false,
-            client_id: TextEdit::new(if cfg.client_id.is_empty() {
+            client_id: TextEdit::new(if !usable_client_id(&cfg.client_id) {
                 BUILTIN_CLIENT_ID.into()
             } else {
                 cfg.client_id
@@ -77,6 +82,8 @@ impl State {
             current: None,
             queue: vec![],
             playback: None,
+            playback_at: None,
+            scrub: None,
             devices: vec![],
             devices_open: false,
             premium: false,
@@ -84,6 +91,8 @@ impl State {
             shuffle: false,
             repeat: RepeatMode::Off,
             last_uri: None,
+            local_audio: crate::local_audio::LocalAudio::default(),
+            local_path: TextEdit::new(""),
         }
     }
 
@@ -93,14 +102,29 @@ impl State {
         }
     }
 
+    pub fn open_local_path(&mut self) {
+        let raw = self.local_path.text.trim();
+        if !raw.is_empty() {
+            self.play_local(std::path::PathBuf::from(raw));
+        }
+    }
+
+    pub fn play_local(&mut self, path: std::path::PathBuf) {
+        if self.premium && self.playback.as_ref().is_some_and(|v| v.is_playing) {
+            self.send(Cmd::Pause);
+        }
+        self.local_audio.open(path);
+    }
+
     pub fn login(&mut self) {
         if self.logging_in || self.demo {
             return;
         }
         let client_id = self.client_id.text.trim().to_owned();
         let redirect_uri = self.redirect.text.trim().to_owned();
-        if client_id.is_empty() {
-            self.status = "Enter a Spotify client ID.".into();
+        if !usable_client_id(&client_id) {
+            self.advanced = true;
+            self.status = "Add your Spotify app client ID in Connection settings first.".into();
             return;
         }
         let valid = url::Url::parse(&redirect_uri).is_ok_and(|u| {
@@ -126,7 +150,16 @@ impl State {
         });
     }
 
+    pub fn toggle_spotify(&mut self) {
+        self.send(if self.playback.as_ref().is_some_and(|p| p.is_playing) {
+            Cmd::Pause
+        } else {
+            Cmd::Resume
+        });
+    }
+
     pub fn navigate(&mut self, page: Page) {
+        self.scrub = None;
         self.page = page;
         self.pending = false;
         if self.demo {
@@ -219,12 +252,9 @@ impl State {
     }
 
     pub fn open(&mut self, uri: String) {
-        self.last_uri = Some(uri.clone());
-        if self.demo {
-            self.status = "In the live app this opens Spotify.".into();
-        } else if let Some(b) = &self.backend {
-            b.open_spotify(&uri);
-        }
+        self.local_audio.stop();
+        self.last_uri = Some(uri);
+        self.open_web();
     }
 
     pub fn open_web(&mut self) {
@@ -249,6 +279,7 @@ impl State {
         };
         let uri = item.uri.clone();
         if self.premium && !self.demo {
+            self.local_audio.stop();
             let uris = list.iter().map(|t| t.uri.clone()).collect();
             self.last_uri = Some(uri.clone());
             self.send(Cmd::PlayUris {
@@ -262,6 +293,7 @@ impl State {
 
     pub fn play_context(&mut self, uri: String) {
         if self.premium && !self.demo {
+            self.local_audio.stop();
             self.last_uri = Some(uri.clone());
             self.send(Cmd::PlayContext(uri));
         } else {
@@ -284,8 +316,12 @@ impl State {
                 }
                 Ev::LoggedOut => {
                     let backend = self.backend.take();
+                    let local_audio = std::mem::take(&mut self.local_audio);
+                    let local_path = std::mem::replace(&mut self.local_path, TextEdit::new(""));
                     *self = Self::new();
                     self.backend = backend;
+                    self.local_audio = local_audio;
+                    self.local_path = local_path;
                 }
                 Ev::PlayerReady => self.premium = true,
                 Ev::NeedsPremium => self.premium = false,
@@ -337,7 +373,10 @@ impl State {
                         self.pending = false;
                     }
                 }
-                Ev::Playback(playback) => self.playback = playback,
+                Ev::Playback(playback) => {
+                    self.playback = playback;
+                    self.playback_at = Some(std::time::Instant::now());
+                }
                 Ev::Devices(devices) => self.devices = devices,
                 Ev::Status(message) => self.status = message,
                 Ev::Error(message) => {

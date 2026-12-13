@@ -36,7 +36,7 @@ use rspotify::{
 use tokio::sync::{mpsc, oneshot};
 use url::Url;
 
-use crate::config::AppConfig;
+use crate::config::{AppConfig, usable_client_id};
 use crate::model::{
     AlbumView, ArtistView, DeviceView, PlaybackView, PlaylistView, SearchResults, TrackView,
 };
@@ -186,21 +186,12 @@ impl Backend {
     pub fn send(&self, cmd: Cmd) {
         let _ = self.tx.send(cmd);
     }
-    pub fn open_spotify(&self, uri: &str) {
-        self.launch_spotify(uri, crate::spotify_link::open);
-    }
-
-    #[allow(dead_code)]
     pub fn open_spotify_web(&self, uri: &str) {
-        self.launch_spotify(uri, crate::spotify_link::open_web);
-    }
-
-    fn launch_spotify(&self, uri: &str, opener: fn(&str) -> std::io::Result<()>) {
         let (uri, events, wake) = (uri.to_owned(), self.events.clone(), self.wake.clone());
         std::thread::spawn(move || {
-            if opener(&uri).is_err() {
+            if crate::spotify_link::open_web(&uri).is_err() {
                 let _ = events.send(Ev::Error(
-                    "Couldn't open Spotify. Check your browser or desktop app.".into(),
+                    "Couldn't open the Spotify Web Player in your browser.".into(),
                 ));
                 wake();
             }
@@ -265,7 +256,7 @@ impl Worker {
             {
                 self.emit(Ev::NeedsPremium);
                 self.emit(Ev::Error(
-                    "Spotify didn't allow that action. Playback can continue in the official Spotify app.".into(),
+                    "Spotify didn't allow in-app playback. You can use the Web Player without installing Spotify.".into(),
                 ));
             } else {
                 self.emit(Ev::Error(message));
@@ -312,7 +303,7 @@ impl Worker {
 
     async fn restore_session(&mut self) {
         let cfg = AppConfig::load();
-        if cfg.client_id.trim().is_empty() {
+        if !usable_client_id(&cfg.client_id) {
             return;
         }
         let spotify = build_client(&cfg);
@@ -337,8 +328,8 @@ impl Worker {
 
     async fn login(&mut self, client_id: String, redirect_uri: String) -> Result<()> {
         let client_id = client_id.trim().to_string();
-        if client_id.is_empty() {
-            bail!("Enter your Spotify Client ID first");
+        if !usable_client_id(&client_id) {
+            bail!("Enter the client ID for your own Spotify app");
         }
         let cfg = AppConfig {
             client_id,
@@ -415,6 +406,7 @@ impl Worker {
             },
             None,
         );
+        let device_id = session.device_id().to_owned();
         let credentials = ConnectCredentials::with_access_token(token);
 
         let mixer_fn = mixer::find(None).ok_or_else(|| anyhow!("No audio mixer available"))?;
@@ -444,8 +436,9 @@ impl Worker {
             .map_err(|e| anyhow!("Could not start in-app player: {e}"))?;
         tokio::spawn(task);
         self.player = Some(PlayerHandle { spirc });
+        self.device_id = Some(device_id);
         self.emit(Ev::Status(
-            "Spotify-rs is now a playback device on this machine".into(),
+            "Spotify-rs is now the selected playback device. Choose a track to play.".into(),
         ));
         Ok(())
     }
@@ -712,9 +705,7 @@ impl Worker {
         let position = chrono::Duration::milliseconds(i64::from(position_ms));
         {
             let spotify = self.client()?;
-            spotify
-                .resume_playback(device.as_deref(), Some(position))
-                .await?;
+            spotify.seek_track(position, device.as_deref()).await?;
         }
         let _ = self.refresh_playback().await;
         Ok(())
