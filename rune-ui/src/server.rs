@@ -1,0 +1,569 @@
+//! A read-only OpenSubsonic source for user-owned files. No Spotify data passes through it.
+use openssl::{
+    hash::{Hasher, MessageDigest},
+    rand::rand_bytes,
+};
+use reqwest::{Client, Response};
+use rune::{SecretInput, SecretString, TextEdit};
+use serde::{Deserialize, Serialize};
+use std::{
+    fs,
+    io::Write,
+    net::IpAddr,
+    path::PathBuf,
+    sync::{Arc, mpsc},
+    time::Duration,
+};
+use tempfile::NamedTempFile;
+use url::Url;
+
+const MAX_TRACK: u64 = 128 * 1024 * 1024;
+const MAX_REPLY: u64 = 1024 * 1024;
+
+pub struct Source {
+    pub address: TextEdit,
+    pub username: TextEdit,
+    pub password: SecretInput,
+    pub api_key_mode: bool,
+    pub query: TextEdit,
+    pub tracks: Vec<Track>,
+    pub status: String,
+    pub busy: bool,
+    pub connected: bool,
+    connection: Option<Arc<Connection>>,
+    replies: Option<mpsc::Receiver<Result<Reply, String>>>,
+}
+
+impl Default for Source {
+    fn default() -> Self {
+        Self {
+            address: TextEdit::new(""),
+            username: TextEdit::new(""),
+            password: SecretInput::new(""),
+            api_key_mode: false,
+            query: TextEdit::new(""),
+            tracks: Vec::new(),
+            status: String::new(),
+            busy: false,
+            connected: false,
+            connection: None,
+            replies: None,
+        }
+    }
+}
+
+#[derive(Clone, Deserialize)]
+pub struct Track {
+    id: String,
+    pub title: String,
+    #[serde(default)]
+    pub artist: String,
+    #[serde(default)]
+    pub suffix: String,
+}
+
+impl Track {
+    fn ext(&self) -> Option<&'static str> {
+        if self.suffix.eq_ignore_ascii_case("flac") {
+            Some("flac")
+        } else if self.suffix.eq_ignore_ascii_case("mp3") {
+            Some("mp3")
+        } else {
+            None
+        }
+    }
+}
+
+pub enum Reply {
+    Connected,
+    Tracks(Vec<Track>),
+    Audio(NamedTempFile, bool),
+}
+
+enum Action {
+    Connect,
+    Search(String),
+    Audio(Track, bool, Option<PathBuf>),
+}
+
+struct Connection {
+    base: Url,
+    auth: Auth,
+}
+
+enum Auth {
+    Salted { user: String, secret: SecretString },
+    ApiKey(SecretString),
+}
+
+impl Source {
+    pub fn load_settings(&mut self) {
+        let Some(path) = settings_path() else {
+            return;
+        };
+        if !fs::metadata(&path).is_ok_and(|m| m.is_file() && m.len() <= 16 * 1024) {
+            return;
+        }
+        let Ok(raw) = fs::read(path) else {
+            return;
+        };
+        let Ok(config) = serde_json::from_slice::<SavedSource>(&raw) else {
+            return;
+        };
+        if let Ok(url) = validate_base(&config.address) {
+            self.address = TextEdit::new(url.to_string());
+            self.username = TextEdit::new(config.username);
+            self.api_key_mode = config.api_key_mode;
+        }
+    }
+
+    pub fn remember_settings(&self) -> std::io::Result<()> {
+        let path =
+            settings_path().ok_or_else(|| std::io::Error::other("No app settings directory"))?;
+        let dir = path
+            .parent()
+            .ok_or_else(|| std::io::Error::other("No parent settings directory"))?;
+        fs::create_dir_all(dir)?;
+        let Some(connection) = &self.connection else {
+            return Ok(());
+        };
+        let mut out = NamedTempFile::new_in(dir)?;
+        serde_json::to_writer(
+            &mut out,
+            &SavedSource {
+                address: connection.base.to_string(),
+                username: match &connection.auth {
+                    Auth::Salted { user, .. } => user.clone(),
+                    Auth::ApiKey(_) => String::new(),
+                },
+                api_key_mode: matches!(&connection.auth, Auth::ApiKey(_)),
+            },
+        )?;
+        out.as_file().sync_all()?;
+        out.persist(path).map_err(|e| e.error)?;
+        Ok(())
+    }
+
+    pub fn connect(&mut self) {
+        if self.busy {
+            return;
+        }
+        let base = match validate_base(&self.address.text) {
+            Ok(base) => base,
+            Err(error) => {
+                self.status = error;
+                return;
+            }
+        };
+        let user = self.username.text.trim().to_owned();
+        if (!self.api_key_mode && user.is_empty()) || self.password.expose_secret(|p| p.is_empty())
+        {
+            self.status = if self.api_key_mode {
+                "Enter a server API key."
+            } else {
+                "Enter a server username and password."
+            }
+            .into();
+            return;
+        }
+        let secret = std::mem::replace(&mut self.password, SecretInput::new(""))
+            .expose_secret(|password| SecretString::new(password.to_owned()));
+        self.connected = false;
+        self.tracks.clear();
+        let auth = if self.api_key_mode {
+            Auth::ApiKey(secret)
+        } else {
+            Auth::Salted { user, secret }
+        };
+        self.connection = Some(Arc::new(Connection { base, auth }));
+        self.dispatch(Action::Connect, "Checking your server…");
+    }
+
+    pub fn disconnect(&mut self) {
+        self.replies = None;
+        self.connection = None;
+        self.connected = false;
+        self.busy = false;
+        self.password = SecretInput::new("");
+        self.tracks.clear();
+        self.status = "Disconnected.".into();
+    }
+
+    pub fn search(&mut self) {
+        let query = self.query.text.trim().to_owned();
+        if self.connected && !query.is_empty() {
+            self.dispatch(Action::Search(query), "Searching your server…");
+        }
+    }
+
+    pub fn request(&mut self, track: Track, save: bool) {
+        if !self.connected || track.ext().is_none() {
+            return;
+        }
+        let dir = if save {
+            match dirs::data_dir() {
+                Some(root) => Some(root.join("spotify-rs").join("downloads")),
+                None => {
+                    self.status = "Couldn’t locate your app data folder.".into();
+                    return;
+                }
+            }
+        } else {
+            None
+        };
+        self.dispatch(
+            Action::Audio(track, save, dir),
+            if save {
+                "Downloading to this device…"
+            } else {
+                "Buffering from your server…"
+            },
+        );
+    }
+
+    fn dispatch(&mut self, action: Action, status: &str) {
+        if self.busy {
+            return;
+        }
+        let Some(connection) = self.connection.clone() else {
+            return;
+        };
+        let (send, receive) = mpsc::channel();
+        self.replies = Some(receive);
+        self.busy = true;
+        self.status = status.into();
+        if std::thread::Builder::new()
+            .name("self-hosted-music".into())
+            .spawn(move || {
+                let result = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .map_err(|_| "Couldn’t start the network worker.".to_string())
+                    .and_then(|runtime| runtime.block_on(connection.execute(action)));
+                let _ = send.send(result);
+            })
+            .is_err()
+        {
+            self.replies = None;
+            self.busy = false;
+            self.status = "Couldn’t start the network worker.".into();
+        }
+    }
+
+    pub fn poll(&mut self) -> Option<Result<Reply, String>> {
+        let reply = match self.replies.as_ref()?.try_recv() {
+            Ok(value) => value,
+            Err(mpsc::TryRecvError::Disconnected) => Err("The server request stopped.".into()),
+            Err(mpsc::TryRecvError::Empty) => return None,
+        };
+        self.replies = None;
+        self.busy = false;
+        if !self.connected && reply.is_err() {
+            self.connection = None;
+        }
+        Some(reply)
+    }
+}
+
+#[derive(Deserialize, Serialize)]
+struct SavedSource {
+    address: String,
+    username: String,
+    #[serde(default)]
+    api_key_mode: bool,
+}
+
+fn settings_path() -> Option<PathBuf> {
+    dirs::config_dir().map(|root| root.join("spotify-rs").join("music-source.json"))
+}
+
+fn validate_base(input: &str) -> Result<Url, String> {
+    let mut base = Url::parse(input.trim())
+        .map_err(|_| "Enter a full server URL, such as https://music.example.net.".to_string())?;
+    let local = base
+        .host_str()
+        .map(|s| s.trim_matches(['[', ']']))
+        .is_some_and(|host| host.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback()));
+    if !(base.scheme() == "https" || base.scheme() == "http" && local)
+        || base.host_str().is_none()
+        || !base.username().is_empty()
+        || base.password().is_some()
+        || base.query().is_some()
+        || base.fragment().is_some()
+    {
+        return Err("Use HTTPS without embedded credentials, query, or fragment. HTTP is allowed only on loopback IPs.".into());
+    }
+    if !base.path().ends_with('/') {
+        base.path_segments_mut()
+            .map_err(|_| "Invalid server address.".to_string())?
+            .push("");
+    }
+    Ok(base)
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn token(secret: &str, salt: &str) -> Result<String, String> {
+    let mut hasher = Hasher::new(MessageDigest::md5())
+        .map_err(|_| "Subsonic token generation is unavailable.".to_string())?;
+    hasher
+        .update(secret.as_bytes())
+        .and_then(|_| hasher.update(salt.as_bytes()))
+        .and_then(|_| hasher.finish())
+        .map(|digest| hex(digest.as_ref()))
+        .map_err(|_| "Couldn’t prepare Subsonic authentication.".to_string())
+}
+
+impl Connection {
+    async fn execute(&self, action: Action) -> Result<Reply, String> {
+        let client = Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .no_proxy()
+            .connect_timeout(Duration::from_secs(8))
+            .timeout(Duration::from_secs(90))
+            .build()
+            .map_err(|_| "Couldn’t initialize the HTTPS client.".to_string())?;
+        match action {
+            Action::Connect => {
+                let response = self.get(&client, "ping", &[]).await?;
+                envelope(response).await?;
+                Ok(Reply::Connected)
+            }
+            Action::Search(query) => {
+                let response = self
+                    .get(
+                        &client,
+                        "search3",
+                        &[
+                            ("query", &query),
+                            ("songCount", "50"),
+                            ("albumCount", "0"),
+                            ("artistCount", "0"),
+                        ],
+                    )
+                    .await?;
+                let body = envelope(response).await?;
+                Ok(Reply::Tracks(
+                    body.search_result
+                        .unwrap_or_default()
+                        .song
+                        .into_iter()
+                        .filter(|item| item.ext().is_some())
+                        .take(50)
+                        .collect(),
+                ))
+            }
+            Action::Audio(track, save, dir) => {
+                let ext = track
+                    .ext()
+                    .ok_or_else(|| "Only MP3 and FLAC are supported.".to_string())?;
+                let mut response = if save {
+                    self.get(&client, "download", &[("id", &track.id)]).await?
+                } else {
+                    self.get(&client, "stream", &[("id", &track.id), ("format", "raw")])
+                        .await?
+                };
+                if response.content_length().is_some_and(|n| n > MAX_TRACK) {
+                    return Err("This file exceeds the 128 MiB per-track limit.".into());
+                }
+                let safe_name: String = track
+                    .title
+                    .chars()
+                    .map(|ch| {
+                        if ch.is_ascii_alphanumeric() || ch == '-' || ch == '_' {
+                            ch
+                        } else {
+                            '_'
+                        }
+                    })
+                    .take(48)
+                    .collect();
+                let prefix = format!(
+                    "{}-",
+                    if safe_name.is_empty() {
+                        "Track"
+                    } else {
+                        &safe_name
+                    }
+                );
+                let suffix = format!(".{ext}");
+                let mut builder = tempfile::Builder::new();
+                builder.prefix(&prefix).suffix(&suffix);
+                let mut file = if let Some(dir) = dir {
+                    fs::create_dir_all(&dir)
+                        .map_err(|_| "Couldn’t create the download folder.".to_string())?;
+                    builder.tempfile_in(dir)
+                } else {
+                    builder.tempfile()
+                }
+                .map_err(|_| "Couldn’t create the audio file.".to_string())?;
+                let mut prefix = Vec::with_capacity(16);
+                let mut size = 0u64;
+                while let Some(bytes) = response
+                    .chunk()
+                    .await
+                    .map_err(|_| "The server audio transfer failed.".to_string())?
+                {
+                    if prefix.len() < 16 {
+                        prefix.extend_from_slice(&bytes[..bytes.len().min(16 - prefix.len())]);
+                    }
+                    size += bytes.len() as u64;
+                    if size > MAX_TRACK {
+                        return Err("This file exceeds the 128 MiB per-track limit.".into());
+                    }
+                    file.write_all(&bytes)
+                        .map_err(|_| "Couldn’t write the audio file.".to_string())?;
+                }
+                if !valid_audio(ext, &prefix) {
+                    return Err("The server did not return a valid MP3 or FLAC file.".into());
+                }
+                file.flush()
+                    .map_err(|_| "Couldn’t finish writing the audio file.".to_string())?;
+                Ok(Reply::Audio(file, save))
+            }
+        }
+    }
+
+    async fn get(
+        &self,
+        client: &Client,
+        endpoint: &str,
+        args: &[(&str, &str)],
+    ) -> Result<Response, String> {
+        let url = self
+            .base
+            .join(&format!("rest/{endpoint}.view"))
+            .map_err(|_| "Invalid server URL.".to_string())?;
+        let common = [("f", "json"), ("v", "1.16.1"), ("c", "Spotify-rs-Rune")];
+        let request = match &self.auth {
+            Auth::Salted { user, secret } => {
+                let mut randomness = [0; 16];
+                rand_bytes(&mut randomness)
+                    .map_err(|_| "Couldn’t generate a server challenge.".to_string())?;
+                let salt = hex(&randomness);
+                let hash = secret.expose_secret(|password| token(password, &salt))?;
+                client
+                    .get(url)
+                    .query(&common)
+                    .query(&[("u", user.as_str()), ("t", &hash), ("s", &salt)])
+                    .query(args)
+            }
+            Auth::ApiKey(secret) => {
+                // Avoid putting a long-lived key in URLs, where access logs may retain it.
+                secret.expose_secret(|api_key| {
+                    let mut params = common.to_vec();
+                    params.push(("apiKey", api_key));
+                    params.extend_from_slice(args);
+                    client.post(url).form(&params)
+                })
+            }
+        };
+        let response = request.send().await.map_err(|_| {
+            "Couldn’t reach the server. Check the URL, TLS, and connection.".to_string()
+        })?;
+        if !response.status().is_success() {
+            return Err(format!(
+                "The server rejected the request (HTTP {}).",
+                response.status().as_u16()
+            ));
+        }
+        Ok(response)
+    }
+}
+
+fn valid_audio(ext: &str, bytes: &[u8]) -> bool {
+    match ext {
+        "flac" => bytes.starts_with(b"fLaC"),
+        "mp3" => {
+            bytes.starts_with(b"ID3")
+                || bytes.first() == Some(&0xff) && bytes.get(1).is_some_and(|b| b & 0xe0 == 0xe0)
+        }
+        _ => false,
+    }
+}
+
+#[derive(Deserialize)]
+struct Envelope {
+    #[serde(rename = "subsonic-response")]
+    body: Body,
+}
+
+#[derive(Deserialize)]
+struct Body {
+    status: String,
+    #[serde(rename = "searchResult3")]
+    search_result: Option<SearchResult>,
+}
+
+#[derive(Default, Deserialize)]
+struct SearchResult {
+    #[serde(default)]
+    song: Vec<Track>,
+}
+
+async fn envelope(mut response: Response) -> Result<Body, String> {
+    let mut content = Vec::new();
+    while let Some(bytes) = response
+        .chunk()
+        .await
+        .map_err(|_| "Couldn’t read the server response.".to_string())?
+    {
+        if (content.len() + bytes.len()) as u64 > MAX_REPLY {
+            return Err("The server response was too large.".into());
+        }
+        content.extend_from_slice(&bytes);
+    }
+    let wrapped: Envelope = serde_json::from_slice(&content)
+        .map_err(|_| "This URL didn’t return an OpenSubsonic response.".to_string())?;
+    if wrapped.body.status != "ok" {
+        return Err(
+            "The server rejected the OpenSubsonic request. Check your credentials and permissions."
+                .into(),
+        );
+    }
+    Ok(wrapped.body)
+}
+
+pub fn keep_download(file: NamedTempFile) -> Result<PathBuf, String> {
+    file.keep()
+        .map(|(_, path)| path)
+        .map_err(|_| "Couldn’t keep the downloaded file.".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn preserves_prefix_and_rejects_insecure_servers() {
+        assert_eq!(
+            validate_base("https://example.test/music")
+                .unwrap()
+                .join("rest/ping.view")
+                .unwrap()
+                .as_str(),
+            "https://example.test/music/rest/ping.view"
+        );
+        assert!(validate_base("http://[::1]:4533").is_ok());
+        assert!(validate_base("http://127.0.0.1:4533").is_ok());
+        for url in [
+            "http://example.test",
+            "https://u:p@example.test",
+            "https://example.test/?p=secret",
+            "file:///tmp",
+        ] {
+            assert!(validate_base(url).is_err(), "{url}");
+        }
+    }
+    #[test]
+    fn authenticates_using_reference_vector_and_rejects_non_audio() {
+        assert_eq!(
+            token("sesame", "c19b2d").unwrap(),
+            "26719a1196d2a940705a59634eb18eab"
+        );
+        assert!(valid_audio("mp3", b"ID3"));
+        assert!(valid_audio("flac", b"fLaC"));
+        assert!(!valid_audio("flac", b"{\"status\":\"failed\"}"));
+    }
+}

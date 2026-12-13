@@ -12,6 +12,7 @@ pub enum Page {
     Liked,
     Queue,
     Local,
+    Sources,
 }
 
 pub struct State {
@@ -49,6 +50,10 @@ pub struct State {
     pub last_uri: Option<String>,
     pub local_audio: crate::local_audio::LocalAudio,
     pub local_path: TextEdit,
+    pub library: crate::library::LocalLibrary,
+    pub library_status: String,
+    pub source: crate::server::Source,
+    pub server_audio: Option<tempfile::NamedTempFile>,
 }
 
 impl State {
@@ -93,6 +98,10 @@ impl State {
             last_uri: None,
             local_audio: crate::local_audio::LocalAudio::default(),
             local_path: TextEdit::new(""),
+            library: crate::library::LocalLibrary::transient(),
+            library_status: String::new(),
+            source: crate::server::Source::default(),
+            server_audio: None,
         }
     }
 
@@ -100,6 +109,82 @@ impl State {
         if let Some(backend) = &self.backend {
             backend.send(cmd);
         }
+    }
+
+    pub fn load_local_library(&mut self) {
+        match crate::library::LocalLibrary::load() {
+            Ok(library) => self.library = library,
+            Err(e) => self.library_status = format!("{e} Changes will not be saved this session."),
+        }
+    }
+
+    pub fn add_local_paths(&mut self, paths: &[std::path::PathBuf]) {
+        self.library_status = match self.library.add_many(paths) {
+            Ok(0) => "Already in your library.".into(),
+            Ok(1) => "Added to your library.".into(),
+            Ok(n) => format!("Added {n} files to your library."),
+            Err(e) => e,
+        };
+    }
+
+    pub fn add_typed_path(&mut self) {
+        let raw = self.local_path.text.trim();
+        if !raw.is_empty() {
+            self.library_status = match self.library.add(std::path::Path::new(raw)) {
+                Ok(true) => "Added to your library.".into(),
+                Ok(false) => "Already in your library.".into(),
+                Err(error) => error,
+            };
+        }
+    }
+
+    pub fn remove_local(&mut self, path: &std::path::Path) {
+        self.library_status = match self.library.remove(path) {
+            Ok(true) => "Removed from the library. The audio file is still on disk.".into(),
+            Ok(false) => "That file is not in your library.".into(),
+            Err(e) => e,
+        };
+    }
+
+    pub fn poll_source(&mut self) -> bool {
+        use crate::server::Reply;
+        let Some(result) = self.source.poll() else {
+            return false;
+        };
+        match result {
+            Ok(Reply::Connected) => {
+                self.source.connected = true;
+                self.source.status = "Connected. Search for a song on your server.".into();
+                if !self.demo && self.source.remember_settings().is_err() {
+                    self.source.status =
+                        "Connected. Couldn’t save the server address for next time.".into();
+                }
+            }
+            Ok(Reply::Tracks(tracks)) => {
+                self.source.status = if tracks.is_empty() {
+                    "No matching MP3 or FLAC tracks.".into()
+                } else {
+                    format!("{} matching tracks", tracks.len())
+                };
+                self.source.tracks = tracks;
+            }
+            Ok(Reply::Audio(file, false)) => {
+                let path = file.path().to_owned();
+                self.play_local(path);
+                self.server_audio = Some(file);
+                self.source.status = "Buffered. Playback controls are in Local audio.".into();
+            }
+            Ok(Reply::Audio(file, true)) => match crate::server::keep_download(file) {
+                Ok(path) => {
+                    self.add_local_paths(&[path]);
+                    self.source.status =
+                        format!("Downloaded to this device. {}", self.library_status);
+                }
+                Err(error) => self.source.status = error,
+            },
+            Err(error) => self.source.status = error,
+        }
+        true
     }
 
     pub fn open_local_path(&mut self) {
@@ -317,10 +402,21 @@ impl State {
                 Ev::LoggedOut => {
                     let backend = self.backend.take();
                     let local_audio = std::mem::take(&mut self.local_audio);
+                    let source = std::mem::take(&mut self.source);
+                    let server_audio = self.server_audio.take();
+                    let library = std::mem::replace(
+                        &mut self.library,
+                        crate::library::LocalLibrary::transient(),
+                    );
+                    let library_status = std::mem::take(&mut self.library_status);
                     let local_path = std::mem::replace(&mut self.local_path, TextEdit::new(""));
                     *self = Self::new();
                     self.backend = backend;
                     self.local_audio = local_audio;
+                    self.source = source;
+                    self.server_audio = server_audio;
+                    self.library = library;
+                    self.library_status = library_status;
                     self.local_path = local_path;
                 }
                 Ev::PlayerReady => self.premium = true,

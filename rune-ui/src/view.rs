@@ -146,6 +146,7 @@ fn nav(key: &str, title: &str, page: Page, active: bool) -> El {
         Page::Liked => "♥",
         Page::Queue => "≡",
         Page::Local => "♪",
+        Page::Sources => "⚙",
         _ => "·",
     };
     feedback(
@@ -197,7 +198,8 @@ fn logo() -> El {
 pub fn render(s: &State, cx: &mut Cx<State>) -> El {
     let (width, height) = cx.window_size();
     let compact = width < 1000.;
-    if s.account.is_none() && s.page != Page::Local {
+    let offline_page = matches!(s.page, Page::Local | Page::Sources);
+    if s.account.is_none() && !offline_page {
         return login(s, width, height);
     }
     let main = col()
@@ -207,11 +209,7 @@ pub fn render(s: &State, cx: &mut Cx<State>) -> El {
         .gap(12.)
         .padding(if compact { 13. } else { 19. })
         .fill(c(BG))
-        .child(if s.page == Page::Local {
-            el()
-        } else {
-            searchbar(s)
-        })
+        .child(if offline_page { el() } else { searchbar(s) })
         .child(
             col()
                 .key(format!(
@@ -252,6 +250,8 @@ pub fn render(s: &State, cx: &mut Cx<State>) -> El {
         )
         .child(device_picker(s))
         .child(if s.page == Page::Local {
+            el()
+        } else if s.page == Page::Sources && !s.local_audio.snapshot().playing {
             el()
         } else {
             footer(s, compact)
@@ -309,6 +309,12 @@ fn login(s: &State, width: f32, height: f32) -> El {
         .child(button("login-web", "Play a local file", false, |s| {
             s.navigate(Page::Local)
         }))
+        .child(button(
+            "login-sources",
+            "Connect a music server",
+            false,
+            |s| s.navigate(Page::Sources),
+        ))
         .child(button(
             "advanced",
             if s.advanced {
@@ -471,7 +477,18 @@ fn sidebar(s: &State, compact: bool) -> El {
     if s.account.is_none() {
         return base
             .child(nav("back-login", "Back to sign in", Page::Home, false))
-            .child(nav("local", "Local audio", Page::Local, true));
+            .child(nav(
+                "local",
+                "Local audio",
+                Page::Local,
+                s.page == Page::Local,
+            ))
+            .child(nav(
+                "sources",
+                "Music sources",
+                Page::Sources,
+                s.page == Page::Sources,
+            ));
     }
     base = base
         .child(nav("home", "Home", Page::Home, s.page == Page::Home))
@@ -493,6 +510,12 @@ fn sidebar(s: &State, compact: bool) -> El {
             "Local audio",
             Page::Local,
             s.page == Page::Local,
+        ))
+        .child(nav(
+            "sources",
+            "Music sources",
+            Page::Sources,
+            s.page == Page::Sources,
         ))
         .child(el().h(8.))
         .child(
@@ -548,6 +571,7 @@ fn content(s: &State, compact: bool) -> El {
         Page::Search => section.child(search_results(s, compact)),
         Page::Playlist => section.child(playlist(s, compact)),
         Page::Local => section.child(local_view(s)),
+        Page::Sources => section.child(sources_view(s)),
         Page::Liked => {
             let section = section.child(hero(
                 "COLLECTION",
@@ -1194,13 +1218,14 @@ fn local_view(s: &State) -> El {
                 .fill(c(SIDE))
                 .border(1., c(LINE))
                 .on_drop_files(|s: &mut State, paths, _| {
-                    if let Some(path) = paths.first() {
+                    s.add_local_paths(paths);
+                    if let [path] = paths {
                         s.local_path = rune::TextEdit::new(path.to_string_lossy());
                         s.play_local(path.clone());
                     }
                 })
                 .child(row().child(badge("ON THIS DEVICE", GREEN)))
-                .child(label("Drop an MP3 or FLAC here", 18., 730., PRIMARY))
+                .child(label("Drop MP3 or FLAC files here", 18., 730., PRIMARY))
                 .child(
                     row()
                         .w_full()
@@ -1229,6 +1254,12 @@ fn local_view(s: &State) -> El {
                             "Play file",
                             true,
                             State::open_local_path,
+                        ))
+                        .child(button(
+                            "save-local-path",
+                            "Add to library",
+                            false,
+                            State::add_typed_path,
                         )),
                 ),
         );
@@ -1334,7 +1365,263 @@ fn local_view(s: &State) -> El {
             0.20,
         ));
     }
+    page = page.child(heading(
+        "Your library",
+        "Remembered files and downloads available on this device.",
+    ));
+    if !s.library_status.is_empty() {
+        page = page.child(label(s.library_status.clone(), 12., 530., MUTED).wrap());
+    }
+    if s.library.entries().is_empty() {
+        page = page.child(
+            label(
+                "No saved audio yet. Add local files or download from Music sources.",
+                13.,
+                510.,
+                MUTED,
+            )
+            .wrap(),
+        );
+    }
+    for (i, entry) in s.library.entries().iter().enumerate() {
+        let play_path = entry.path.clone();
+        let remove_path = entry.path.clone();
+        page = page.child(
+            row()
+                .w_full()
+                .gap(6.)
+                .padding(9.)
+                .radius(8.)
+                .fill(c(ROW))
+                .center_y()
+                .child(
+                    col()
+                        .grow(1.)
+                        .min_w(0.)
+                        .gap(2.)
+                        .child(label(entry.name(), 13., 680., PRIMARY).truncate_fade())
+                        .child(label(
+                            format!(
+                                "{} · {:.2} MB",
+                                entry.format(),
+                                entry.bytes as f64 / 1_000_000.
+                            ),
+                            11.,
+                            520.,
+                            MUTED,
+                        )),
+                )
+                .child(button(
+                    format!("library-play-{i}"),
+                    "Play",
+                    true,
+                    move |s| s.play_local(play_path.clone()),
+                ))
+                .child(button(
+                    format!("library-remove-{i}"),
+                    "Remove from list",
+                    false,
+                    move |s| s.remove_local(&remove_path),
+                )),
+        );
+    }
     page
+}
+
+fn sources_view(s: &State) -> El {
+    let source = &s.source;
+    let field = |key: &'static str,
+                 title: &'static str,
+                 edit: &rune::TextEdit,
+                 update: fn(&mut State) -> &mut rune::TextEdit| {
+        text_input(edit, TextStyle::new(13., 500.))
+            .key(key)
+            .label(title)
+            .placeholder(title, c(MUTED))
+            .single_line()
+            .h(38.)
+            .w_full()
+            .px(9.)
+            .py(9.)
+            .radius(8.)
+            .fill(c(CARD))
+            .color(c(PRIMARY))
+            .focus_ring(2., 1., c(GREEN))
+            .on_edit(update)
+    };
+    let mut panel = col().key("subsonic-settings").w_full().gap(10.).padding(16.).radius(14.)
+        .fill(c(SIDE)).border(1., c(LINE))
+        .child(row().gap(8.).center_y().child(badge(if source.connected { "CONNECTED" } else { "SELF-HOSTED" }, GREEN))
+            .child(label("OpenSubsonic", 20., 730., PRIMARY)))
+        .child(label("Works with Navidrome and other OpenSubsonic-compatible servers. MP3 and FLAC only.", 13., 500., MUTED).wrap());
+    if source.connected {
+        panel = panel
+            .child(label(source.address.text.clone(), 11., 520., MUTED).truncate_fade())
+            .child(
+                row()
+                    .w_full()
+                    .gap(7.)
+                    .center_y()
+                    .child(
+                        field(
+                            "source-query",
+                            "Search songs on your server",
+                            &source.query,
+                            |s| &mut s.source.query,
+                        )
+                        .grow(1.)
+                        .min_w(0.)
+                        .on_submit(|s: &mut State, _| s.source.search()),
+                    )
+                    .child(button("source-search", "Search", true, |s| {
+                        s.source.search()
+                    }))
+                    .child(button("source-disconnect", "Disconnect", false, |s| {
+                        s.source.disconnect()
+                    })),
+            );
+    } else {
+        panel = panel
+            .child(field(
+                "source-url",
+                "Server URL (https://…)",
+                &source.address,
+                |s| &mut s.source.address,
+            ))
+            .child(
+                row()
+                    .gap(8.)
+                    .center_y()
+                    .child(label("Sign-in method", 12., 620., MUTED))
+                    .child(button(
+                        "source-auth-mode",
+                        if source.api_key_mode {
+                            "API key"
+                        } else {
+                            "Username and password"
+                        },
+                        false,
+                        |s| {
+                            if !s.source.busy {
+                                s.source.api_key_mode = !s.source.api_key_mode;
+                                s.source.password = rune::SecretInput::new("");
+                            }
+                        },
+                    )),
+            )
+            .child(if source.api_key_mode {
+                el()
+            } else {
+                field("source-username", "Username", &source.username, |s| {
+                    &mut s.source.username
+                })
+            })
+            .child(
+                rune::secret_input(&source.password, TextStyle::new(13., 500.))
+                    .key("source-password")
+                    .label(if source.api_key_mode {
+                        "Server API key"
+                    } else {
+                        "Server password"
+                    })
+                    .placeholder(
+                        if source.api_key_mode {
+                            "Server API key"
+                        } else {
+                            "Server password"
+                        },
+                        c(MUTED),
+                    )
+                    .h(38.)
+                    .w_full()
+                    .px(9.)
+                    .py(9.)
+                    .radius(8.)
+                    .fill(c(CARD))
+                    .color(c(PRIMARY))
+                    .focus_ring(2., 1., c(GREEN))
+                    .on_secret_edit(|s: &mut State| &mut s.source.password)
+                    .on_submit(|s: &mut State, _| s.source.connect()),
+            )
+            .child(
+                label(
+                    "Use HTTPS. Your password or API key is not saved.",
+                    11.,
+                    510.,
+                    MUTED,
+                )
+                .wrap(),
+            )
+            .child(row().child(button(
+                "source-connect",
+                if source.busy {
+                    "Connecting…"
+                } else {
+                    "Connect"
+                },
+                true,
+                |s| s.source.connect(),
+            )));
+    }
+    let mut page = col()
+        .w_full()
+        .gap(12.)
+        .child(heading(
+            "Music sources",
+            "Connect your own music server or listen to files on this device.",
+        ))
+        .child(panel);
+    if !source.status.is_empty() {
+        page = page.child(
+            label(source.status.clone(), 13., 540., MUTED)
+                .wrap()
+                .key("source-status"),
+        );
+    }
+    for (i, track) in source.tracks.iter().enumerate() {
+        let play = track.clone();
+        let save = track.clone();
+        page = page.child(
+            row()
+                .w_full()
+                .gap(6.)
+                .padding(9.)
+                .radius(8.)
+                .fill(c(ROW))
+                .center_y()
+                .child(
+                    col()
+                        .grow(1.)
+                        .min_w(0.)
+                        .gap(2.)
+                        .child(label(track.title.clone(), 13., 680., PRIMARY).truncate_fade())
+                        .child(
+                            label(
+                                format!(
+                                    "{}  ·  {}",
+                                    track.artist,
+                                    track.suffix.to_ascii_uppercase()
+                                ),
+                                11.,
+                                510.,
+                                MUTED,
+                            )
+                            .truncate_fade(),
+                        ),
+                )
+                .child(button(format!("source-play-{i}"), "Play", true, move |s| {
+                    s.source.request(play.clone(), false)
+                }))
+                .child(button(
+                    format!("source-save-{i}"),
+                    "Download",
+                    false,
+                    move |s| s.source.request(save.clone(), true),
+                )),
+        );
+    }
+    page.child(row().child(button("sources-local", "Open local library", false, |s| s.navigate(Page::Local))))
+        .child(label("Spotify Premium: play in Rune. Spotify’s own offline downloads stay in the official app.", 11., 520., MUTED).wrap())
 }
 
 fn device_picker(s: &State) -> El {

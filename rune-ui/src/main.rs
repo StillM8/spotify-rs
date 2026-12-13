@@ -1,7 +1,9 @@
 mod backend;
 mod config;
+mod library;
 mod local_audio;
 mod model;
+mod server;
 mod spotify_link;
 mod state;
 mod view;
@@ -28,13 +30,19 @@ fn main() {
         }),
         setup: Some(|s, wake| {
             if !s.demo {
+                s.load_local_library();
+                s.source.load_settings();
                 s.backend = Some(backend::Backend::spawn(move || wake()));
             }
         }),
         poll: Some(|s, now, tx: &mut Tx| {
-            let mut changed = s.receive() | s.local_audio.poll();
+            let mut changed = s.receive() | s.local_audio.poll() | s.poll_source();
             let local = s.local_audio.snapshot();
-            if local.loading || local.playing || s.page == state::Page::Local {
+            if local.loading
+                || local.playing
+                || s.source.busy
+                || matches!(s.page, state::Page::Local | state::Page::Sources)
+            {
                 tx.wake_after(Duration::from_millis(100));
             }
             if s.premium {
@@ -53,6 +61,10 @@ fn main() {
         scenes: &[
             ("login", |s| s.demo = true),
             ("home", |s| s.seed()),
+            ("sources", |s| {
+                s.demo = true;
+                s.navigate(state::Page::Sources);
+            }),
             ("local", |s| {
                 s.demo = true;
                 s.navigate(state::Page::Local);

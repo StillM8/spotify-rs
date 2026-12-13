@@ -48,3 +48,17 @@ cargo run --locked -- --scene home --prefer reduce-motion --snap home.png
 Snapshot scenes: `login`, `home`, `playlist`, `search`, `liked`, `queue`, `local`.
 The shortcuts and controls do not override Rune's system Reduce Motion preference.
 Headless rendering needs a compatible GPU adapter; Linux software Vulkan also works.
+
+### Saved library and self-hosted servers
+
+- In **Local audio**, drop MP3/FLAC files or paste a path and choose **Add to library**. The
+  library remembers paths. It does not copy local files, and **Remove from list** never deletes audio.
+- In **Music sources**, enter your own [OpenSubsonic](https://opensubsonic.github.io/) server's
+  HTTPS URL, such as a Navidrome instance. Use a server account or a revocable OpenSubsonic API
+  key if your server supports its API-key extension. Passwords and keys are session-only.
+  Only plain HTTP on loopback IPs is accepted for local testing. The client never follows redirects.
+- Search for songs, then choose **Play** or **Download**. Play buffers the original file before
+  starting. Download stores an original copy in the app data folder and adds it to the offline
+  library. MP3 and FLAC are supported, up to 128 MiB per file. The server is never modified.
+- [Spotify offline downloads](https://support.spotify.com/us/article/listen-offline/) are separate:
+  they stay in Spotify's official app. Rune does not export or sync Spotify tracks to a server.
