@@ -2,8 +2,8 @@ use crate::backend::{Cmd, RepeatMode};
 use crate::model::{PlaylistView, TrackView};
 use crate::state::{Page, State};
 use rune::{
-    Color, Curve, Cx, Easing, El, LineCap, ScrollSpec, Shape, TextStyle, Transition, col, el, row,
-    text, text_input,
+    Anim, Color, Curve, Cx, Easing, El, LineCap, ScrollSpec, Shape, TextStyle, Transition, col, el,
+    row, text, text_input,
 };
 
 const BG: u32 = 0x101218;
@@ -230,20 +230,25 @@ pub fn render(s: &State, cx: &mut Cx<State>) -> El {
                 .min_h(0.)
                 .w_full()
                 .scroll(ScrollSpec::default())
-                .child(reveal(
-                    content(s, compact).key(match s.page {
-                        Page::Playlist => format!(
-                            "page-playlist-{}",
-                            s.selected
-                                .as_ref()
-                                .map(|p| p.id.as_str())
-                                .unwrap_or_default()
-                        ),
-                        _ => format!("page-{:?}", s.page),
-                    }),
-                    12.,
-                    0.26,
-                )),
+                // Snap the old scroll surface away; two full pages of text should not overlap.
+                .transition_motion(Anim::INSTANT, Anim::INSTANT)
+                .child(
+                    reveal(
+                        content(s, compact).key(match s.page {
+                            Page::Playlist => format!(
+                                "page-playlist-{}",
+                                s.selected
+                                    .as_ref()
+                                    .map(|p| p.id.as_str())
+                                    .unwrap_or_default()
+                            ),
+                            _ => format!("page-{:?}", s.page),
+                        }),
+                        12.,
+                        0.24,
+                    )
+                    .transition_motion(timed(0.24), Anim::INSTANT),
+                ),
         )
         .child(device_picker(s))
         .child(if s.page == Page::Local {
