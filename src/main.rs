@@ -2,6 +2,7 @@ mod app;
 mod backend;
 mod config;
 mod model;
+mod spotify_link;
 mod theme;
 
 fn main() -> Result<(), eframe::Error> {

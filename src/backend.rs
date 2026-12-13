@@ -82,6 +82,7 @@ pub enum Cmd {
         offset_uri: Option<String>,
     },
     PlayContext(String),
+    EnablePlayer,
     Resume,
     Pause,
     Next,
@@ -101,6 +102,7 @@ pub enum Ev {
     AuthUrl(String),
     LoggedIn(String),
     LoggedOut,
+    PlayerReady,
     /// Spotify refused playback because the account lacks Premium.
     NeedsPremium,
     /// Spotify is throttling the app (shared public client quota).
@@ -131,6 +133,8 @@ pub enum Ev {
 pub struct Backend {
     tx: mpsc::UnboundedSender<Cmd>,
     pub rx: mpsc::UnboundedReceiver<Ev>,
+    events: mpsc::UnboundedSender<Ev>,
+    wake: egui::Context,
 }
 
 impl Backend {
@@ -142,6 +146,8 @@ impl Backend {
         let (tx, mut cmd_rx) = mpsc::unbounded_channel();
         let (ev_tx, ev_rx) = mpsc::unbounded_channel();
 
+        let events = ev_tx.clone();
+        let wake = ctx.clone();
         std::thread::Builder::new()
             .name("spotify-backend".into())
             .spawn(move || {
@@ -166,11 +172,27 @@ impl Backend {
             })
             .expect("failed to spawn backend thread");
 
-        Self { tx, rx: ev_rx }
+        Self {
+            tx,
+            rx: ev_rx,
+            events,
+            wake,
+        }
     }
 
     pub fn send(&self, cmd: Cmd) {
         let _ = self.tx.send(cmd);
+    }
+    pub fn open_spotify(&self, uri: &str) {
+        let (uri, events, wake) = (uri.to_owned(), self.events.clone(), self.wake.clone());
+        std::thread::spawn(move || {
+            if crate::spotify_link::open(&uri).is_err() {
+                let _ = events.send(Ev::Error(
+                    "Couldn't open Spotify. Check your browser or desktop app.".into(),
+                ));
+                wake.request_repaint();
+            }
+        });
     }
 }
 
@@ -200,6 +222,21 @@ impl Worker {
     }
 
     async fn handle(&mut self, cmd: Cmd) {
+        let playback_command = matches!(
+            &cmd,
+            Cmd::EnablePlayer
+                | Cmd::PlayUris { .. }
+                | Cmd::PlayContext(_)
+                | Cmd::Resume
+                | Cmd::Pause
+                | Cmd::Next
+                | Cmd::Prev
+                | Cmd::SetVolume(_)
+                | Cmd::Seek(_)
+                | Cmd::Shuffle(_)
+                | Cmd::Repeat(_)
+                | Cmd::Transfer(_)
+        );
         if let Err(err) = self.dispatch(cmd).await {
             let message = format!("{err:#}");
             let lower = message.to_lowercase();
@@ -209,13 +246,14 @@ impl Worker {
                     "Spotify is rate limiting this app - retry shortly, or use your own Client ID"
                         .into(),
                 ));
-            } else if message.contains("Premium")
-                || message.contains("Restriction violated")
-                || message.contains("403")
+            } else if playback_command
+                && (lower.contains("premium")
+                    || lower.contains("restriction violated")
+                    || lower.contains("403"))
             {
                 self.emit(Ev::NeedsPremium);
                 self.emit(Ev::Error(
-                    "Playback needs Spotify Premium - browsing still works".into(),
+                    "Spotify didn't allow that action. Playback can continue in the official Spotify app.".into(),
                 ));
             } else {
                 self.emit(Ev::Error(message));
@@ -237,6 +275,13 @@ impl Worker {
             Cmd::LoadQueue => self.load_queue().await,
             Cmd::PlayUris { uris, offset_uri } => self.play_uris(uris, offset_uri).await,
             Cmd::PlayContext(uri) => self.play_context(uri).await,
+            Cmd::EnablePlayer => {
+                self.start_player().await?;
+                self.emit(Ev::PlayerReady);
+                let _ = self.refresh_playback().await;
+                let _ = self.load_devices().await;
+                Ok(())
+            }
             Cmd::Resume => self.resume().await,
             Cmd::Pause => self.pause().await,
             Cmd::Next => self.next().await,
@@ -271,9 +316,6 @@ impl Worker {
                 if let Err(err) = self.load_playlists().await {
                     self.emit(Ev::Error(format!("{err:#}")));
                 }
-                let _ = self.refresh_playback().await;
-                let _ = self.load_devices().await;
-                let _ = self.start_player().await;
             }
             Err(err) => {
                 self.emit(Ev::Error(format!("Could not restore session: {err}")));
@@ -324,9 +366,6 @@ impl Worker {
         self.emit(Ev::Status("Logged in to Spotify".into()));
 
         self.load_playlists().await?;
-        let _ = self.refresh_playback().await;
-        let _ = self.load_devices().await;
-        let _ = self.start_player().await;
         Ok(())
     }
 

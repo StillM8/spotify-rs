@@ -99,7 +99,7 @@ impl App {
             show_advanced: false,
             logged_in: false,
             user_name: String::new(),
-            can_play: true,
+            can_play: false,
             view: View::Home,
             search_query: String::new(),
             search: SearchResults::default(),
@@ -146,9 +146,10 @@ impl App {
                     self.logged_in = true;
                     self.logging_in = false;
                     self.user_name = name;
-                    self.can_play = true;
+                    self.can_play = false;
                     self.toast(ToastKind::Info, "Logged in to Spotify");
                 }
+                Ev::PlayerReady => self.can_play = true,
                 Ev::NeedsPremium => {
                     self.can_play = false;
                 }
@@ -159,7 +160,8 @@ impl App {
                     self.logged_in = false;
                     self.logging_in = false;
                     self.user_name.clear();
-                    self.can_play = true;
+                    self.last_play_uri = None;
+                    self.can_play = false;
                     self.playlists.clear();
                     self.selected_playlist = None;
                     self.tracks.clear();
@@ -300,22 +302,29 @@ impl App {
         }
     }
 
-    /// Remembers what we tried to play, so a Free account can be offered the
-    /// "open in Spotify" fallback if the API refuses playback.
     fn send_play_uris(&mut self, uris: Vec<String>, offset_uri: Option<String>) {
-        if let Some(uri) = offset_uri.clone().or_else(|| uris.first().cloned()) {
-            self.last_play_uri = Some(uri);
+        let Some(uri) = offset_uri.as_ref().or_else(|| uris.first()).cloned() else {
+            return;
+        };
+        self.last_play_uri = Some(uri.clone());
+        if self.can_play {
+            self.backend.send(Cmd::PlayUris { uris, offset_uri });
+        } else {
+            self.backend.open_spotify(&uri);
         }
-        self.backend.send(Cmd::PlayUris { uris, offset_uri });
     }
 
     fn send_play_context(&mut self, uri: String) {
         self.last_play_uri = Some(uri.clone());
-        self.backend.send(Cmd::PlayContext(uri));
+        if self.can_play {
+            self.backend.send(Cmd::PlayContext(uri));
+        } else {
+            self.backend.open_spotify(&uri);
+        }
     }
 
     fn shortcuts(&mut self, ctx: &egui::Context) {
-        if !self.logged_in || ctx.egui_wants_keyboard_input() {
+        if !self.logged_in || !self.can_play || ctx.egui_wants_keyboard_input() {
             return;
         }
         if ctx.input(|i| i.key_pressed(egui::Key::Space)) {
@@ -428,6 +437,14 @@ impl App {
                                 );
                             });
                         }
+                        ui.vertical_centered(|ui| {
+                            if ui
+                                .small_button("Open Spotify without signing in here")
+                                .clicked()
+                            {
+                                self.backend.open_spotify("spotify:");
+                            }
+                        });
                         if let Some(url) = &self.auth_url {
                             ui.add_space(10.0);
                             ui.label(
@@ -507,26 +524,11 @@ impl App {
 
                 if !self.can_play {
                     ui.add_space(8.0);
-                    ui.label(
-                        RichText::new(
-                            "Free account: browsing works, playback needs Spotify Premium.",
-                        )
-                        .size(10.0)
-                        .color(MUTED),
-                    );
-                    if let Some(uri) = &self.last_play_uri
-                        && ui
-                            .add(
-                                egui::Button::new(
-                                    RichText::new("Play it in the Spotify app")
-                                        .size(10.0)
-                                        .color(ACCENT),
-                                )
-                                .frame(false),
-                            )
-                            .clicked()
+                    if ui
+                        .small_button("Enable in-app playback (Premium)")
+                        .clicked()
                     {
-                        let _ = webbrowser::open(uri);
+                        self.backend.send(Cmd::EnablePlayer);
                     }
                 }
 
@@ -611,6 +613,27 @@ impl App {
                     .stroke(Stroke::new(1.0, BORDER)),
             )
             .show(ui, |ui| {
+                if !self.can_play {
+                    ui.vertical_centered(|ui| {
+                        ui.add_space(7.0);
+                        if ui
+                            .button(RichText::new("Open in Spotify").color(ACCENT))
+                            .clicked()
+                        {
+                            let uri = self
+                                .last_play_uri
+                                .clone()
+                                .unwrap_or_else(|| "spotify:".into());
+                            self.backend.open_spotify(&uri);
+                        }
+                        ui.label(
+                            RichText::new("Playback stays in the official Spotify app.")
+                                .size(11.0)
+                                .color(MUTED),
+                        );
+                    });
+                    return;
+                }
                 let width = ui.available_width();
                 let play = self.playback.clone().unwrap_or_default();
 
@@ -856,6 +879,9 @@ impl App {
             self.open_playlist(playlist);
         }
 
+        if !self.can_play {
+            return;
+        }
         ui.add_space(18.0);
         ui.label(RichText::new("Devices").size(17.0).strong());
         ui.add_space(4.0);
@@ -918,7 +944,7 @@ impl App {
                     section_title(ui, "Tracks");
                     let mut play = None;
                     for (index, track) in self.search.tracks.iter().enumerate() {
-                        if track_row(ui, index, track, true) {
+                        if track_row(ui, index, track, Some(self.can_play)) {
                             play = Some(track.uri.clone());
                         }
                     }
@@ -932,7 +958,7 @@ impl App {
                     section_title(ui, "Albums");
                     let mut play = None;
                     for (index, album) in self.search.albums.iter().enumerate() {
-                        if collection_row(ui, index, &album.name, &album.artists) {
+                        if collection_row(ui, index, &album.name, &album.artists, self.can_play) {
                             play = Some(album.uri.clone());
                         }
                     }
@@ -945,7 +971,7 @@ impl App {
                     section_title(ui, "Artists");
                     let mut play = None;
                     for (index, artist) in self.search.artists.iter().enumerate() {
-                        if collection_row(ui, index, &artist.name, "Artist") {
+                        if collection_row(ui, index, &artist.name, "Artist", self.can_play) {
                             play = Some(artist.uri.clone());
                         }
                     }
@@ -979,11 +1005,18 @@ impl App {
                         .color(MUTED),
                 );
                 ui.add_space(10.0);
-                let play_button =
-                    egui::Button::new(RichText::new("Play").strong().color(Color32::BLACK))
-                        .fill(ACCENT)
-                        .corner_radius(CornerRadius::same(18))
-                        .min_size(Vec2::new(84.0, 32.0));
+                let play_button = egui::Button::new(
+                    RichText::new(if self.can_play {
+                        "Play"
+                    } else {
+                        "Open in Spotify"
+                    })
+                    .strong()
+                    .color(Color32::BLACK),
+                )
+                .fill(ACCENT)
+                .corner_radius(CornerRadius::same(18))
+                .min_size(Vec2::new(84.0, 32.0));
                 if ui.add(play_button).clicked() {
                     self.send_play_context(playlist.uri.clone());
                 }
@@ -1003,7 +1036,7 @@ impl App {
                 }
                 let mut play = None;
                 for (index, track) in self.tracks.iter().enumerate() {
-                    if track_row(ui, index, track, true) {
+                    if track_row(ui, index, track, Some(self.can_play)) {
                         play = Some(track.uri.clone());
                     }
                 }
@@ -1044,14 +1077,25 @@ impl App {
                         .color(MUTED),
                 );
                 ui.add_space(8.0);
-                let play_button =
-                    egui::Button::new(RichText::new("Play").strong().color(Color32::BLACK))
-                        .fill(ACCENT)
-                        .corner_radius(CornerRadius::same(18))
-                        .min_size(Vec2::new(84.0, 32.0));
+                let play_button = egui::Button::new(
+                    RichText::new(if self.can_play {
+                        "Play"
+                    } else {
+                        "Open in Spotify"
+                    })
+                    .strong()
+                    .color(Color32::BLACK),
+                )
+                .fill(ACCENT)
+                .corner_radius(CornerRadius::same(18))
+                .min_size(Vec2::new(84.0, 32.0));
                 if ui.add(play_button).clicked() {
-                    let uris = self.liked_tracks.iter().map(|t| t.uri.clone()).collect();
-                    self.send_play_uris(uris, None);
+                    if self.can_play {
+                        let uris = self.liked_tracks.iter().map(|t| t.uri.clone()).collect();
+                        self.send_play_uris(uris, None);
+                    } else {
+                        self.backend.open_spotify("spotify:collection:tracks");
+                    }
                 }
             });
         });
@@ -1069,7 +1113,7 @@ impl App {
                 }
                 let mut play = None;
                 for (index, track) in self.liked_tracks.iter().enumerate() {
-                    if track_row(ui, index, track, true) {
+                    if track_row(ui, index, track, Some(self.can_play)) {
                         play = Some(track.uri.clone());
                     }
                 }
@@ -1113,7 +1157,7 @@ impl App {
                 section_title(ui, "Now playing");
                 match &self.queue_current {
                     Some(track) => {
-                        track_row(ui, 0, track, false);
+                        track_row(ui, 0, track, None);
                     }
                     None => {
                         ui.label(RichText::new("Nothing playing").size(12.0).color(MUTED));
@@ -1124,7 +1168,7 @@ impl App {
                     ui.label(RichText::new("The queue is empty").size(12.0).color(MUTED));
                 }
                 for (index, track) in self.queue_upcoming.iter().enumerate() {
-                    track_row(ui, index, track, false);
+                    track_row(ui, index, track, None);
                 }
             });
     }
@@ -1177,7 +1221,7 @@ impl eframe::App for App {
             } else {
                 Duration::from_secs(12)
             };
-            if self.last_playback_poll.elapsed() > interval {
+            if self.can_play && self.last_playback_poll.elapsed() > interval {
                 self.last_playback_poll = Instant::now();
                 self.backend.send(Cmd::RefreshPlayback);
             }
@@ -1256,7 +1300,7 @@ fn art_placeholder(ui: &mut egui::Ui, size: f32, seed: &str) {
     );
 }
 
-fn track_row(ui: &mut egui::Ui, index: usize, track: &TrackView, show_play: bool) -> bool {
+fn track_row(ui: &mut egui::Ui, index: usize, track: &TrackView, play_here: Option<bool>) -> bool {
     let mut clicked = false;
     ui.horizontal(|ui| {
         ui.set_min_height(38.0);
@@ -1268,7 +1312,9 @@ fn track_row(ui: &mut egui::Ui, index: usize, track: &TrackView, show_play: bool
                     .color(MUTED),
             ),
         );
-        if show_play && icon_button(ui, Icon::Play, 24.0, false).clicked() {
+        if let Some(play_here) = play_here
+            && item_action(ui, play_here)
+        {
             clicked = true;
         }
         ui.add_space(6.0);
@@ -1299,7 +1345,13 @@ fn track_row(ui: &mut egui::Ui, index: usize, track: &TrackView, show_play: bool
     clicked
 }
 
-fn collection_row(ui: &mut egui::Ui, index: usize, title: &str, subtitle: &str) -> bool {
+fn collection_row(
+    ui: &mut egui::Ui,
+    index: usize,
+    title: &str,
+    subtitle: &str,
+    play_here: bool,
+) -> bool {
     let mut clicked = false;
     ui.horizontal(|ui| {
         ui.set_min_height(34.0);
@@ -1311,7 +1363,7 @@ fn collection_row(ui: &mut egui::Ui, index: usize, title: &str, subtitle: &str) 
                     .color(MUTED),
             ),
         );
-        if icon_button(ui, Icon::Play, 24.0, false).clicked() {
+        if item_action(ui, play_here) {
             clicked = true;
         }
         ui.add_space(6.0);
@@ -1322,6 +1374,14 @@ fn collection_row(ui: &mut egui::Ui, index: usize, title: &str, subtitle: &str) 
     });
     ui.separator();
     clicked
+}
+
+fn item_action(ui: &mut egui::Ui, play_here: bool) -> bool {
+    if play_here {
+        icon_button(ui, Icon::Play, 24.0, false).clicked()
+    } else {
+        ui.small_button("Open in Spotify").clicked()
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
