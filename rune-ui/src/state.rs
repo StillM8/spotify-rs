@@ -252,6 +252,8 @@ impl State {
                 self.play_local_inner(path, false);
                 self.server_audio = Some(file);
                 self.source.current_track = Some(track.id().to_owned());
+                #[cfg(target_os = "android")]
+                self.local_audio.label(track.title.clone());
                 self.server_track_label = Some((track.title, track.artist));
                 self.source.status.clear();
             }
@@ -292,6 +294,10 @@ impl State {
         self.server_track_label = None;
         self.source.current_track = None;
         self.local_audio.open(path);
+        #[cfg(target_os = "android")]
+        if look_for_cover && let Some(current) = self.local_audio.snapshot().path.clone() {
+            self.stage_local_order(current);
+        }
     }
 
     pub fn login(&mut self) {

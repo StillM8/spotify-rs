@@ -34,7 +34,13 @@ export "CC_$target_env=$compiler" "AR_$target_env=$ndk_bin/llvm-ar" "CARGO_TARGE
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$app/target}"
 cargo build --locked --target "$target" -p spotify-rune --lib \
   --config 'profile.dev.package.rune.debug-assertions=false' \
-  --config 'profile.dev.package.rune.overflow-checks=false'
+  --config 'profile.dev.package.rune.overflow-checks=false' \
+  --config 'profile.dev.package.spotify-rune.opt-level=2' \
+  --config 'profile.dev.package.rodio.opt-level=3' \
+  --config 'profile.dev.package.cpal.opt-level=2' \
+  --config 'profile.dev.package.symphonia-core.opt-level=3' \
+  --config 'profile.dev.package.symphonia-bundle-flac.opt-level=3' \
+  --config 'profile.dev.package.symphonia-bundle-mp3.opt-level=3'
 
 destination="$CARGO_TARGET_DIR/android-preview/$abi"
 mkdir -p "$destination"
@@ -46,9 +52,11 @@ cp "$CARGO_TARGET_DIR/$target/debug/libspotify_rune.so" "$so"
 "$ndk_bin/llvm-strip" --strip-unneeded "$so"
 python3 "$RUNE_TOOLKIT/scripts/check_android_so.py" --so "$so" --clang "$compiler" \
   --nm "$ndk_bin/llvm-nm" --readelf "$ndk_bin/llvm-readelf" --require-symbol JNI_OnLoad \
-  --require-symbol Java_com_stillm8_runemusic_preview_RuneMusicApplication_installAudioContext
+  --require-symbol Java_com_stillm8_runemusic_preview_RuneMusicApplication_installAudioContext \
+  --require-symbol Java_com_stillm8_runemusic_preview_RuneMusicApplication_playbackCommand \
+  --require-symbol Java_com_stillm8_runemusic_preview_RuneMusicApplication_setPlaybackVisible
 kotlinc -cp "$android_jar" -jvm-target 11 -d "$work/host.jar" \
-  "$RUNE_TOOLKIT"/crates/rune/android/src/main/java/dev/rune/*.kt android/RuneMusicApplication.kt
+  "$RUNE_TOOLKIT"/crates/rune/android/src/main/java/dev/rune/*.kt android/*.kt
 kotlin_root="${KOTLIN_HOME:-$(cd "$(dirname "$(command -v kotlinc)")/.." && pwd -P)}"
 "$buildtools/d8" --lib "$android_jar" --min-api 26 --output "$work/dex" "$work/host.jar" "$kotlin_root/lib/kotlin-stdlib.jar"
 cp "$work"/dex/*.dex "$work/input/"
@@ -62,6 +70,6 @@ cp "$RUNE_TOOLKIT/THIRD_PARTY_NOTICES.md" "$work/input/assets/notices/Rune-THIRD
 "$buildtools/apksigner" sign --ks "$RUNE_PREVIEW_KEYSTORE" --ks-pass env:RUNE_PREVIEW_KEY_PASS \
   --ks-key-alias "${RUNE_PREVIEW_KEY_ALIAS:-runepreview}" --out "$work/signed.apk" "$work/aligned.apk"
 "$buildtools/apksigner" verify --verbose "$work/signed.apk"
-apk="$destination/Rune-Music-D3-Preview-$abi.apk"
+apk="$destination/Rune-Music-Android-Preview-$abi.apk"
 cp "$work/signed.apk" "$apk"
 sha256sum "$apk"

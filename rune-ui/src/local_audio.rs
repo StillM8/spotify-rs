@@ -5,7 +5,11 @@
 mod local_eq;
 pub use local_eq::EqPreset;
 use local_eq::{EqControl, Equalized};
-use rodio::{Decoder, OutputStream, OutputStreamBuilder, Sink, Source};
+use rodio::{Decoder, Sink, Source};
+#[cfg(not(target_os = "android"))]
+use rodio::{OutputStream, OutputStreamBuilder};
+#[cfg(target_os = "android")]
+use crate::android_output::Output as OutputStream;
 use std::{
     collections::VecDeque,
     fs::{self, File},
@@ -20,6 +24,8 @@ use std::{
 pub struct AudioSnapshot {
     pub path: Option<PathBuf>,
     pub format: String,
+    #[cfg(target_os = "android")]
+    pub(crate) display_title: String,
     pub bytes: u64,
     pub sample_rate: u32,
     pub channels: u16,
@@ -41,24 +47,36 @@ pub struct LocalAudio {
     file_revision: u64,
     equalizer: EqControl,
     sent_plan: Option<NextPlan>,
+    #[cfg(target_os = "android")]
+    pub(crate) wake: Option<rune::Waker>,
 }
 
 struct Worker {
     commands: Sender<Command>,
+    #[cfg(not(target_os = "android"))]
     updates: Receiver<(u64, AudioSnapshot)>,
+    #[cfg(target_os = "android")]
+    updates: std::sync::Arc<std::sync::Mutex<Option<(u64, AudioSnapshot)>>> ,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct NextPlan {
+pub(crate) struct NextPlan {
     key: (u64, u64),
     current: PathBuf,
     candidates: Vec<PathBuf>,
     seconds: u8,
+    loop_order: bool,
 }
 
-enum Command {
+pub(crate) enum Command {
     Open(u64, Vec<PathBuf>),
     Plan(NextPlan),
+    #[cfg(target_os = "android")]
+    SeekCurrent(Duration),
+    #[cfg(target_os = "android")]
+    Label(u64, String),
+    #[cfg(target_os = "android")]
+    Retire,
     SetPlaying(bool),
     Toggle,
     Stop,
@@ -93,7 +111,7 @@ impl LocalAudio {
     }
 
     /// stage a follow-on order only for the exact track this snapshot describes.
-    pub(crate) fn stage_next(&mut self, candidates: Vec<PathBuf>, seconds: u8) {
+    pub(crate) fn stage_next(&mut self, candidates: Vec<PathBuf>, seconds: u8, loop_order: bool) {
         let Some(current) = self.snapshot.path.clone() else {
             return;
         };
@@ -105,11 +123,17 @@ impl LocalAudio {
             current,
             candidates,
             seconds: seconds.min(12),
+            loop_order,
         };
         if self.sent_plan.as_ref() != Some(&plan) {
             self.sent_plan = Some(plan.clone());
             self.send(Command::Plan(plan));
         }
+    }
+
+    #[cfg(target_os = "android")]
+    pub(crate) fn label(&mut self, title: String) {
+        self.send(Command::Label(self.file_revision, title));
     }
 
     pub fn toggle(&mut self) {
@@ -160,7 +184,20 @@ impl LocalAudio {
         let Some(worker) = self.worker.as_ref() else {
             return false;
         };
+        #[cfg(target_os = "android")]
+        {
+            let mut slot = worker.updates.lock().unwrap();
+            if let Some((id, snapshot)) = slot.take()
+                && id == self.file_revision && snapshot != self.snapshot
+            {
+                self.snapshot = snapshot;
+                return true;
+            }
+            return false;
+        }
+        #[cfg(not(target_os = "android"))]
         let mut changed = false;
+        #[cfg(not(target_os = "android"))]
         loop {
             match worker.updates.try_recv() {
                 Ok((revision, snapshot)) if revision == self.file_revision => {
@@ -183,11 +220,25 @@ impl LocalAudio {
     fn send(&mut self, command: Command) {
         if self.worker.is_none() {
             let (commands, rx) = mpsc::channel();
+            #[cfg(not(target_os = "android"))]
             let (tx, updates) = mpsc::channel();
+            #[cfg(target_os = "android")]
+            let updates = std::sync::Arc::new(std::sync::Mutex::new(None));
+            #[cfg(target_os = "android")]
+            let tx = std::sync::Arc::clone(&updates);
+            #[cfg(target_os = "android")]
+            let session = crate::android_playback::Session::register(commands.clone());
+            #[cfg(target_os = "android")]
+            let wake = self.wake.clone();
             let eq = self.equalizer.clone();
             if let Err(e) = thread::Builder::new()
                 .name("local-audio".into())
-                .spawn(move || audio_worker(rx, tx, eq))
+                .spawn(move || {
+                    #[cfg(target_os = "android")]
+                    audio_worker(rx, tx, eq, session, wake);
+                    #[cfg(not(target_os = "android"))]
+                    audio_worker(rx, tx, eq);
+                })
             {
                 self.failed(format!("Couldn’t start local audio: {e}"));
                 return;
@@ -209,6 +260,11 @@ impl LocalAudio {
         self.snapshot.ended = false;
         self.snapshot.error = Some(error);
     }
+}
+
+#[cfg(target_os = "android")]
+impl Drop for Worker {
+    fn drop(&mut self) { let _ = self.commands.send(Command::Retire); }
 }
 
 struct Prepared {
@@ -235,11 +291,15 @@ struct Engine {
     blend: Option<Blend>,
     prepared: Option<Prepared>,
     queued: VecDeque<PathBuf>,
+    #[cfg(target_os = "android")]
+    loop_order: Vec<PathBuf>,
     fade_for: Duration,
     skipped: bool,
     suppress_fade: bool,
     // Dropping the decks before the device keeps their lifetime tied to this shared mixer.
     stream: Option<OutputStream>,
+    #[cfg(target_os = "android")]
+    deferred_seek: Option<Duration>,
 }
 
 fn format_for(path: &Path) -> Option<&'static str> {
@@ -256,6 +316,9 @@ fn format_for(path: &Path) -> Option<&'static str> {
 fn initial_snapshot(path: PathBuf) -> AudioSnapshot {
     AudioSnapshot {
         format: format_for(&path).unwrap_or_default().into(),
+        #[cfg(target_os = "android")]
+        display_title: path.file_stem().and_then(|s| s.to_str()).unwrap_or("Audio track")
+            .chars().filter(|c| !c.is_control()).take(120).collect(),
         path: Some(path),
         ..AudioSnapshot::default()
     }
@@ -287,9 +350,15 @@ impl Engine {
 
     fn deck(&mut self, p: Prepared, eq: &EqControl, gain: f32) -> Result<Deck, String> {
         if self.stream.is_none() {
-            let mut stream = OutputStreamBuilder::open_default_stream()
-                .map_err(|e| format!("Couldn’t open a local audio output: {e}"))?;
-            stream.log_on_drop(false);
+            #[cfg(target_os = "android")]
+            let stream = OutputStream::open()?;
+            #[cfg(not(target_os = "android"))]
+            let stream = {
+                let mut stream = OutputStreamBuilder::open_default_stream()
+                    .map_err(|e| format!("Couldn’t open a local audio output: {e}"))?;
+                stream.log_on_drop(false);
+                stream
+            };
             self.stream = Some(stream);
         }
         let sink = Sink::connect_new(self.stream.as_ref().expect("open device").mixer());
@@ -328,9 +397,13 @@ impl Engine {
     }
 
     fn open(&mut self, revision: u64, candidates: Vec<PathBuf>, eq: &EqControl) {
+        #[cfg(target_os = "android")]
+        let resume_device = self.stream.is_some() && !self.snap.playing;
         self.active = None;
         self.blend = None;
         self.prepared = None;
+        #[cfg(target_os = "android")]
+        { self.deferred_seek = None; self.loop_order.clear(); }
         self.queued.clear();
         self.skipped = false;
         self.suppress_fade = false;
@@ -345,6 +418,11 @@ impl Engine {
             match prepare(path) {
                 Ok(p) => match self.deck(p, eq, 1.) {
                     Ok(deck) => {
+                        #[cfg(target_os = "android")]
+                        if resume_device && !self.stream.as_ref().is_some_and(|stream| stream.running(true)) {
+                            last_error = Some("Android audio output could not start.".into());
+                            break;
+                        }
                         self.activate(deck, 0);
                         return;
                     }
@@ -379,6 +457,8 @@ impl Engine {
         if !ready_for_same {
             self.prepared = None;
         }
+        #[cfg(target_os = "android")]
+        { self.loop_order = if plan.loop_order { plan.candidates.clone() } else { Vec::new() }; }
         self.queued = plan
             .candidates
             .into_iter()
@@ -417,6 +497,8 @@ impl Engine {
         self.snap.crossfading = false;
         self.prefetch();
         if let Some(p) = self.prepared.take() {
+            #[cfg(target_os = "android")]
+            if self.queued.is_empty() { self.queued.extend(self.loop_order.iter().cloned()); }
             match self.deck(p, eq, 1.) {
                 Ok(deck) => {
                     // Remaining planned candidates provide a fallback if tiny clips complete before
@@ -439,6 +521,19 @@ impl Engine {
         }
         self.snap.ended = false;
         self.snap.error = None;
+        #[cfg(target_os = "android")]
+        if self.stream.is_some() {
+            if !self.stream.as_ref().is_none_or(|stream| stream.running(play)) {
+                self.stop();
+                self.snap.error = Some("Android audio output could not change state.".into());
+                return;
+            }
+            if play && let Some(target) = self.deferred_seek.take() {
+                self.snap.playing = true;
+                self.seek(self.key(), target);
+                self.snap.playing = false;
+            }
+        }
         if let Some(deck) = &self.active {
             self.snap.position = deck.sink.get_pos();
             if play {
@@ -471,6 +566,12 @@ impl Engine {
         let target = self.snap.duration.map_or(position, |end| {
             position.min(end.saturating_sub(Duration::from_millis(1)))
         });
+        #[cfg(target_os = "android")]
+        if !self.snap.playing {
+            self.deferred_seek = Some(target);
+            self.snap.position = target;
+            return;
+        }
         if let Err(e) = deck.sink.try_seek(target) {
             self.snap.error = Some(format!("Couldn’t seek this file: {e}"));
         } else {
@@ -485,6 +586,8 @@ impl Engine {
     }
 
     fn stop(&mut self) {
+        #[cfg(target_os = "android")]
+        { self.deferred_seek = None; self.loop_order.clear(); }
         self.active = None;
         self.cancel_blend(false);
         self.prepared = None;
@@ -518,6 +621,8 @@ impl Engine {
                 blend.next.sink.set_volume(incoming);
                 if ended || t >= 1. {
                     let next = self.blend.take().expect("active crossfade").next;
+                    #[cfg(target_os = "android")]
+                    if self.queued.is_empty() { self.queued.extend(self.loop_order.iter().cloned()); }
                     next.sink.set_volume(1.);
                     self.activate(next, self.snap.sequence.wrapping_add(1));
                 }
@@ -579,17 +684,78 @@ fn fade_span(configured: Duration, outgoing: Duration, incoming: Duration) -> Du
     }
 }
 
-fn audio_worker(commands: Receiver<Command>, updates: Sender<(u64, AudioSnapshot)>, eq: EqControl) {
+/// Back off the control worker between track boundaries. The OS audio callback, not
+/// this timeout, supplies PCM. Near a blend/end keep the envelope and handoff responsive.
+#[cfg(any(test, target_os = "android"))]
+fn android_audio_interval(remaining: Option<Duration>, fade: Duration, blending: bool, visible: bool) -> u64 {
+    let boundary = remaining.map(|remaining| remaining.saturating_sub(fade).as_millis());
+    if blending || boundary.is_some_and(|ms| ms <= 350) {
+        16
+    } else if visible {
+        250
+    } else {
+        boundary.map_or(250, |ms| ms.saturating_sub(320).clamp(32, 1_000) as u64)
+    }
+}
+
+fn audio_worker(
+    commands: Receiver<Command>,
+    #[cfg(not(target_os = "android"))] updates: Sender<(u64, AudioSnapshot)>,
+    #[cfg(target_os = "android")] updates: std::sync::Arc<std::sync::Mutex<Option<(u64, AudioSnapshot)>>>,
+    eq: EqControl,
+    #[cfg(target_os = "android")] session: crate::android_playback::Session,
+    #[cfg(target_os = "android")] wake: Option<rune::Waker>,
+) {
     let mut e = Engine::default();
     let mut last_sent = None;
     loop {
         let command = if e.snap.playing {
+            #[cfg(not(target_os = "android"))]
             let interval = if e.fade_for != Duration::ZERO { 12 } else { 70 };
+            #[cfg(target_os = "android")]
+            let interval = android_audio_interval(
+                e.snap.duration.map(|end| end.saturating_sub(e.snap.position)),
+                if e.suppress_fade || e.prepared.is_none() { Duration::ZERO } else { e.fade_for },
+                e.snap.crossfading,
+                crate::android_playback::visible(),
+            );
             commands.recv_timeout(Duration::from_millis(interval))
         } else {
             commands.recv().map_err(|_| RecvTimeoutError::Disconnected)
         };
+        #[cfg(target_os = "android")]
+        let explicit_seek = matches!(command, Ok(Command::Seek(..) | Command::SeekCurrent(..) | Command::SeekRelative(..)));
+        #[cfg(target_os = "android")]
+        let command = match command {
+            Ok(Command::Open(id, ref paths)) if !session.begin() => {
+                e.stop();
+                e.revision = id;
+                e.snap = paths.first().cloned().map(initial_snapshot).unwrap_or_default();
+                e.snap.error = Some("Open Rune and try again. Android did not grant audio focus.".into());
+                Ok(Command::SetPlaying(false))
+            }
+            Ok(Command::SetPlaying(true) | Command::Toggle)
+                if !e.snap.playing && e.snap.path.is_some() && !session.begin() => {
+                e.snap.error = Some("Android did not grant audio focus.".into());
+                Ok(Command::SetPlaying(false))
+            }
+            other => other,
+        };
         match command {
+            #[cfg(target_os = "android")]
+            Ok(Command::Retire) => return,
+            #[cfg(target_os = "android")]
+            Ok(Command::Label(id, title)) => {
+                if id == e.revision {
+                    let title: String = title.chars().filter(|c| !c.is_control()).take(120).collect();
+                    if !title.is_empty() {
+                        e.snap.display_title = title.clone();
+                        if let Some(active) = &mut e.active { active.info.display_title = title; }
+                    }
+                }
+            }
+            #[cfg(target_os = "android")]
+            Ok(Command::SeekCurrent(target)) => e.seek(e.key(), target),
             Ok(Command::Open(id, paths)) => e.open(id, paths, &eq),
             Ok(Command::Plan(plan)) => e.plan(plan, &eq),
             Ok(Command::Toggle) => e.set_playing(!e.snap.playing, &eq),
@@ -613,9 +779,31 @@ fn audio_worker(commands: Receiver<Command>, updates: Sender<(u64, AudioSnapshot
             Err(RecvTimeoutError::Timeout) => e.render_tick(&eq),
             Err(RecvTimeoutError::Disconnected) => return,
         }
+        #[cfg(target_os = "android")]
+        if e.stream.as_ref().is_some_and(|stream| stream.failed()) {
+            e.stop();
+            e.snap.error = Some("Android audio output was disconnected.".into());
+        }
         let update = (e.revision, e.snap.clone());
         if last_sent.as_ref() != Some(&update) {
+            #[cfg(target_os = "android")]
+            {
+                let transition = last_sent.as_ref().is_none_or(|(revision, prev): &(u64, AudioSnapshot)| {
+                    *revision != e.revision || prev.playing != e.snap.playing || prev.seekable != e.snap.seekable
+                        || prev.path != e.snap.path || prev.sequence != e.snap.sequence
+                        || prev.error != e.snap.error || prev.display_title != e.snap.display_title
+                });
+                session.sync(&e.snap, transition || explicit_seek);
+                // Conflate time updates: no queue growth while the window is suspended.
+                if transition || explicit_seek || crate::android_playback::visible() {
+                    *updates.lock().unwrap() = Some(update.clone());
+                }
+                if (transition || explicit_seek) && crate::android_playback::visible()
+                    && let Some(wake) = &wake { wake(); }
+
+            }
             last_sent = Some(update.clone());
+            #[cfg(not(target_os = "android"))]
             if updates.send(update).is_err() {
                 return;
             }
@@ -626,6 +814,18 @@ fn audio_worker(commands: Receiver<Command>, updates: Sender<(u64, AudioSnapshot
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn android_polls_less_offscreen_until_a_transition_nears() {
+        let sec = Duration::from_secs;
+        let ms = Duration::from_millis;
+        assert_eq!(android_audio_interval(Some(sec(90)), sec(5), false, false), 1000);
+        assert_eq!(android_audio_interval(Some(sec(90)), sec(5), false, true), 250);
+        assert_eq!(android_audio_interval(Some(ms(5_500)), sec(5), false, false), 180);
+        assert_eq!(android_audio_interval(Some(ms(5_100)), sec(5), false, false), 16);
+        assert_eq!(android_audio_interval(Some(sec(2)), sec(0), true, false), 16);
+        assert_eq!(android_audio_interval(None, sec(0), false, false), 250);
+    }
 
     #[test]
     fn admits_only_supported_local_formats() {
@@ -693,7 +893,7 @@ mod tests {
         spin(&mut player, |snap| snap.playing);
         player.stage_next(
             vec![second.with_file_name("missing-file.flac"), second.clone()],
-            5,
+            5, false,
         );
         spin(&mut player, |snap| snap.crossfading);
         player.pause();
@@ -707,7 +907,7 @@ mod tests {
         assert_eq!(player.snapshot().path.as_ref(), Some(&second));
         assert!(!player.snapshot().crossfading);
         assert!(player.snapshot().position > Duration::ZERO);
-        player.stage_next(vec![], 5);
+        player.stage_next(vec![], 5, false);
         player.stop();
         spin(&mut player, |snap| !snap.playing && !snap.seekable);
         assert_eq!(player.snapshot().sequence, 1);
@@ -723,7 +923,7 @@ mod tests {
         spin(&mut player, |snap| snap.playing);
         player.stage_next(
             vec![second.with_file_name("missing-file.flac"), second.clone()],
-            0,
+            0, false,
         );
         spin(&mut player, |snap| snap.sequence == 1 && snap.playing);
         assert_eq!(player.snapshot().path.as_ref(), Some(&second));
@@ -740,7 +940,7 @@ mod tests {
         let mut player = LocalAudio::default();
         player.open(first.clone());
         spin(&mut player, |snap| snap.playing);
-        player.stage_next(vec![second], 5);
+        player.stage_next(vec![second], 5, false);
         spin(&mut player, |snap| snap.crossfading);
         player.pause();
         spin(&mut player, |snap| !snap.playing && snap.crossfading);
@@ -761,7 +961,7 @@ mod tests {
         let mut player = LocalAudio::default();
         player.open(first.clone());
         spin(&mut player, |snap| snap.playing);
-        player.stage_next(vec![first.clone()], 12);
+        player.stage_next(vec![first.clone()], 12, true);
         let deadline = std::time::Instant::now() + Duration::from_secs(12);
         while player.snapshot().sequence == 0 {
             player.poll();

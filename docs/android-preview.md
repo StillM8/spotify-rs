@@ -15,3 +15,11 @@ Use `android/build-preview.sh arm64-v8a` with the signing environment variables 
 `cargo build --locked -p spotify-rune --lib --target aarch64-linux-android`: set Cargo's target linker and cc-rs's CC to the NDK API-26 clang for the chosen target, AR to LLVM ar, and ANDROID_NDK_HOME to the NDK directory for vendored OpenSSL. For a preview, Rune's development renderer can be built with its dev-package debug assertions and overflow checks disabled if needed.
 
 Compile `android/RuneMusicApplication.kt` with the pinned toolkit's `crates/rune/android/src/main/java/dev/rune/*.kt` against `android.jar`. Run D8 with the Kotlin standard library and `--min-api 26`. Package its dex and `lib/<ABI>/libspotify_rune.so` using `android/AndroidManifest.xml` and `android/res`, align, and sign with the preview certificate. Verify signatures, ABI, 16 KiB ELF load alignment, and the JNI exports before installing. Never commit signing keys, passwords, audio files or build outputs.
+
+### Background playback (0.1.2)
+
+Start an MP3 or FLAC in Rune, then go Home or lock the phone. Rune keeps the Rust audio worker running through an Android media-playback foreground service. The system player exposes play, pause, seek, and stop. Tune the queue before leaving Rune; automatic local playback uses the staged order, including repeat. Spotify still hands off to Spotify, and a home-server track still has to finish its existing download-to-buffer step before Rune can play it.
+
+The app asks for audio focus on explicit playback, pauses on focus loss or a noisy route change, and does not automatically start after a reboot or force-stop. Playback uses the shared device output, takes a CPU-only wake lock only while playing, and does not request a Wi-Fi lock, a screen lock, or battery-optimization exemptions. Pause suspends the device audio callbacks; the notification offers resume for up to 30 seconds without a CPU wake lock. Stop/end removes it. Rune's Android view cancels display frames when paused; the control worker slows to roughly one check a second far from a known track end when hidden. Decoder and mixer code are optimized in the APK.
+
+Battery savings in percentage points or mAh require physical-device A/B testing; emulator timing and battery statistics do not establish power consumption.

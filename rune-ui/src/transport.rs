@@ -366,6 +366,11 @@ impl State {
             }
             self.transport.observed_local = Some(marker);
         }
+        self.stage_local_order(current);
+        changed
+    }
+
+    pub(crate) fn stage_local_order(&mut self, current: PathBuf) {
         if self.server_track_label.is_some()
             || !self
                 .library
@@ -373,24 +378,24 @@ impl State {
                 .iter()
                 .any(|entry| entry.path == current)
         {
-            self.local_audio.stage_next(vec![], 0);
-            return changed;
+            self.local_audio.stage_next(vec![], 0, false);
+            return;
         }
-        let (candidates, seconds) = match self.transport.local_finish() {
+        let (candidates, seconds, loop_order) = match self.transport.local_finish() {
             // A one-track repeat restarts cleanly instead of mixing a recording with itself.
-            LocalFinish::Replay => (vec![current], 0),
+            LocalFinish::Replay => (vec![current], 0, true),
             LocalFinish::Advance { wrap } => {
                 let files = self.library_paths();
                 let order = self.transport.ordered(&files, Some(current.as_path()));
                 (
                     ordered_candidates(order, Some(current.as_path()), true, wrap, wrap),
                     self.transport.crossfade_seconds,
+                    wrap,
                 )
             }
-            LocalFinish::Stop => (vec![], 0),
+            LocalFinish::Stop => (vec![], 0, false),
         };
-        self.local_audio.stage_next(candidates, seconds);
-        changed
+        self.local_audio.stage_next(candidates, seconds, loop_order);
     }
 
     fn library_paths(&self) -> Vec<PathBuf> {
@@ -434,6 +439,8 @@ impl State {
         self.server_track_label = None;
         self.source.current_track = None;
         self.local_audio.open_candidates(paths);
+        #[cfg(target_os = "android")]
+        if let Some(current) = self.local_audio.snapshot().path.clone() { self.stage_local_order(current); }
         true
     }
 

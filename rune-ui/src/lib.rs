@@ -1,5 +1,9 @@
 #[cfg(target_os = "android")]
 mod android_import;
+#[cfg(target_os = "android")]
+mod android_playback;
+#[cfg(target_os = "android")]
+mod android_output;
 mod backend;
 mod catalog;
 mod catalog_links;
@@ -45,6 +49,8 @@ pub fn start() {
         setup: Some(|s, wake| {
             if !s.demo {
                 s.worker_wake = Some(wake.clone());
+                #[cfg(target_os = "android")]
+                { s.local_audio.wake = Some(wake.clone()); }
                 let api_wake = wake.clone();
                 s.restart_backend();
                 if let Some(path) = std::env::var_os("RUNE_CONTROL_TOKEN_FILE") {
@@ -86,8 +92,12 @@ pub fn start() {
                 api.update(s.control_snapshot());
             }
             let local = s.local_audio.snapshot();
-            if local.path.is_some()
-                || s.source.busy
+            #[cfg(target_os = "android")]
+            if android_playback::visible() && (local.playing || local.loading || s.source.busy) {
+                tx.wake_after(Duration::from_millis(250));
+            }
+            #[cfg(not(target_os = "android"))]
+            if local.path.is_some() || s.source.busy
                 || matches!(s.page, state::Page::Local | state::Page::Sources)
             {
                 tx.wake_after(Duration::from_millis(100));
@@ -830,7 +840,11 @@ pub extern "system" fn Java_com_stillm8_runemusic_preview_RuneMusicApplication_i
     let (Ok(vm), Ok(context)) = (env.get_java_vm(), env.new_global_ref(application)) else {
         return jni::sys::JNI_FALSE;
     };
+    let (Ok(service_vm), Ok(service_host)) = (env.get_java_vm(), env.new_global_ref(&context)) else {
+        return jni::sys::JNI_FALSE;
+    };
     INITIALIZED.get_or_init(move || {
+        android_playback::install(service_vm, service_host);
         // SAFETY: live VM and global Application reference, initialized once before Rune starts.
         unsafe { ndk_context::initialize_android_context(vm.get_java_vm_pointer().cast(), context.as_obj().as_raw().cast()) };
         std::mem::forget(context);
