@@ -428,6 +428,67 @@ mod navigation_tests {
     }
 
     #[test]
+    fn server_row_actions_reveal_on_hover_and_keyboard_focus_without_shifting() {
+        let mut s = State::new();
+        s.demo = true;
+        s.preferences.animated_art = false;
+        s.navigate(Page::Sources);
+        s.source.connected = true;
+        s.source.tracks = serde_json::from_value(serde_json::json!([
+            {"id":"server-1","title":"First track","artist":"First performer","suffix":"mp3"},
+            {"id":"server-2","title":"Second track","artist":"Second performer","suffix":"flac"}
+        ]))
+        .unwrap();
+        let mut rt = Runtime::new(s, view::render, (1140., 840.), Env::new(true, 1.0));
+        let node = |rt: &Runtime<State>, key: &str| {
+            rt.elements()
+                .into_iter()
+                .find(|e| e.key.as_deref() == Some(key) && !e.exiting)
+                .unwrap_or_else(|| panic!("missing {key}"))
+        };
+        let settle = |rt: &mut Runtime<State>| {
+            for _ in 0..24 {
+                rt.frame(1. / 60.);
+            }
+        };
+        settle(&mut rt);
+        let download = node(&rt, "source-save-0");
+        assert_eq!(download.opacity, 0.);
+        assert_eq!(node(&rt, "source-play-0-glyph").opacity, 0.);
+        assert!(
+            node(&rt, "source-play-0").opacity > 0.99,
+            "the cover itself stays visible"
+        );
+        assert!(node(&rt, "source-actions-0").opacity > 0.99);
+
+        let (x, y) = rt.find("source-row-0").unwrap();
+        rt.pointer_move(x, y);
+        settle(&mut rt);
+        let hovered = node(&rt, "source-save-0");
+        assert!(hovered.opacity > 0.99);
+        assert_eq!(
+            hovered.target, download.target,
+            "revealing actions must not move buttons"
+        );
+        assert!(node(&rt, "source-play-0-glyph").opacity > 0.99);
+        assert_eq!(node(&rt, "source-save-1").opacity, 0.);
+
+        rt.pointer_move(1., 1.);
+        settle(&mut rt);
+        assert_eq!(node(&rt, "source-save-0").opacity, 0.);
+        for _ in 0..25 {
+            rt.key(KeyEvent::from(Key::Tab));
+            rt.frame(0.);
+            if node(&rt, "source-save-0").focused {
+                break;
+            }
+        }
+        settle(&mut rt);
+        assert!(node(&rt, "source-save-0").focused);
+        assert!(node(&rt, "source-save-0").opacity > 0.99);
+    }
+
+    #[test]
     fn home_server_icons_and_context_menu_fit_a_phone_width() {
         let mut s = State::new();
         s.demo = true;
@@ -440,6 +501,7 @@ mod navigation_tests {
             "id":"server-2","title":"The same recording title","artist":"Another performer","suffix":"flac"
         }])).unwrap();
         let mut rt = Runtime::new(s, view::render, (320., 700.), Env::new(true, 1.0));
+        rt.set_touch_controls(true);
         rt.frame(0.);
         for _ in 0..24 {
             rt.frame(1. / 60.);
@@ -448,6 +510,14 @@ mod navigation_tests {
         let (save_x, _) = rt.find("source-save-0").unwrap();
         let (menu_x, _) = rt.find("source-actions-0").unwrap();
         assert!(play_x < save_x && save_x < menu_x && menu_x + 21. <= 320.);
+        for key in ["source-play-0-glyph", "source-save-0", "source-actions-0"] {
+            assert!(
+                rt.elements()
+                    .iter()
+                    .any(|e| e.key.as_deref() == Some(key) && e.opacity > 0.99),
+                "{key} must be visible with no hover on touch",
+            );
+        }
         click(&mut rt, "source-actions-0");
         assert!(rt.find("source-menu-save-0").is_some());
         click(&mut rt, "source-actions-1");

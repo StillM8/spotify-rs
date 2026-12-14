@@ -17,7 +17,7 @@ const MAX_QUERY_CHARS: usize = 240;
 const TRACK_LIMIT: usize = 8;
 const GROUP_LIMIT: usize = 6;
 
-pub fn render(s: &State, compact: bool) -> El {
+pub fn render(s: &State, compact: bool, hover_reveal: bool) -> El {
     let language = s.preferences.language;
     let raw = s.query.text.trim();
     let query: String = raw.chars().take(MAX_QUERY_CHARS).collect();
@@ -78,7 +78,7 @@ pub fn render(s: &State, compact: bool) -> El {
         body = catalog_results(body, &catalog_hits, language, &query_terms);
     }
 
-    let (provider, spotify_count) = spotify_results(body, s, language);
+    let (provider, spotify_count) = spotify_results(body, s, language, hover_reveal);
     body = provider;
     if local_count + catalog_count + spotify_count == 0 && !s.pending {
         body = body.child(
@@ -272,7 +272,7 @@ fn catalog_results(mut body: El, hits: &[&Recording], language: Language, query:
     body.child(recordings)
 }
 
-fn spotify_results(mut body: El, s: &State, language: Language) -> (El, usize) {
+fn spotify_results(mut body: El, s: &State, language: Language, hover_reveal: bool) -> (El, usize) {
     if s.account.is_none() {
         return (
             body.child(label(
@@ -384,6 +384,7 @@ fn spotify_results(mut body: El, s: &State, language: Language) -> (El, usize) {
                     glyph,
                     true,
                     false,
+                    hover_reveal,
                     move |s| s.play_selection(i),
                 ),
                 &track.name,

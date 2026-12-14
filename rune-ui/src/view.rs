@@ -278,7 +278,7 @@ pub fn render(s: &State, cx: &mut Cx<State>) -> El {
                 .transition_motion(Anim::INSTANT, Anim::INSTANT)
                 .child(
                     reveal(
-                        content(s, compact, content_width, height)
+                        content(s, compact, content_width, height, !cx.hover_none())
                             .key(format!("page-{:?}-{selected}", s.page)),
                         8.,
                         0.23,
@@ -459,7 +459,7 @@ fn login(s: &State, width: f32, height: f32) -> El {
         .child(composition.child(panel))
 }
 
-fn content(s: &State, compact: bool, width: f32, height: f32) -> El {
+fn content(s: &State, compact: bool, width: f32, height: f32, hover_reveal: bool) -> El {
     let mut section = col().w_full().gap(15.).pb(12.);
     if !s.status.is_empty() {
         section = section.child(
@@ -482,12 +482,12 @@ fn content(s: &State, compact: bool, width: f32, height: f32) -> El {
     }
     match s.page {
         Page::Home => section.child(home(s, compact, width, height)),
-        Page::Search => section.child(crate::search_view::render(s, compact)),
+        Page::Search => section.child(crate::search_view::render(s, compact, hover_reveal)),
         Page::Profile => section.child(crate::profile_view::render(s, compact)),
         Page::Settings => section.child(crate::settings_view::render(s, width)),
-        Page::Playlist => section.child(playlist(s, compact)),
-        Page::Local => section.child(local_view(s)),
-        Page::Sources => section.child(sources_view(s, compact)),
+        Page::Playlist => section.child(playlist(s, compact, hover_reveal)),
+        Page::Local => section.child(local_view(s, hover_reveal)),
+        Page::Sources => section.child(sources_view(s, compact, hover_reveal)),
         Page::Catalog => section.child(crate::catalog_view::catalog(s, compact)),
         Page::Liked => {
             let section = section.child(hero(
@@ -518,7 +518,7 @@ fn content(s: &State, compact: bool, width: f32, height: f32) -> El {
                 ),
             ));
             section
-                .child(track_list(s, &s.liked, compact))
+                .child(track_list(s, &s.liked, compact, hover_reveal))
                 .child(pagination(s, s.liked.len(), s.liked_total))
         }
         Page::Queue => {
@@ -538,7 +538,7 @@ fn content(s: &State, compact: bool, width: f32, height: f32) -> El {
             }
             section
                 .child(label("Up next", 19., 700., PRIMARY))
-                .child(track_list(s, &s.queue, compact))
+                .child(track_list(s, &s.queue, compact, hover_reveal))
         }
     }
 }
@@ -744,7 +744,7 @@ fn card(i: usize, p: &PlaylistView, size: f32) -> El {
         card
     }
 }
-fn playlist(s: &State, compact: bool) -> El {
+fn playlist(s: &State, compact: bool, hover_reveal: bool) -> El {
     let Some(p) = &s.selected else {
         return heading("Playlist", "Choose one from the sidebar.");
     };
@@ -777,6 +777,7 @@ fn playlist(s: &State, compact: bool) -> El {
             glyph,
             true,
             true,
+            false, // Whole-playlist playback is a primary action.
             play.clone(),
         ))
         .child(
@@ -818,11 +819,11 @@ fn playlist(s: &State, compact: bool) -> El {
             header,
             items,
         ))
-        .child(track_list(s, &s.tracks, compact))
+        .child(track_list(s, &s.tracks, compact, hover_reveal))
         .child(pagination(s, s.tracks.len(), s.tracks_total))
 }
 
-fn track_list(s: &State, tracks: &[TrackView], compact: bool) -> El {
+fn track_list(s: &State, tracks: &[TrackView], compact: bool, hover_reveal: bool) -> El {
     let mut list = col().w_full().gap(5.);
     if tracks.is_empty() {
         return list.child(label(
@@ -879,6 +880,7 @@ fn track_list(s: &State, tracks: &[TrackView], compact: bool) -> El {
                 glyph,
                 true,
                 false,
+                hover_reveal,
                 move |s| s.play_selection(i),
             ))
             .child(
@@ -1570,7 +1572,7 @@ fn slider(
         })
 }
 
-fn local_view(s: &State) -> El {
+fn local_view(s: &State, hover_reveal: bool) -> El {
     let audio = s.local_audio.snapshot();
     let name = audio
         .path
@@ -1812,6 +1814,7 @@ fn local_view(s: &State) -> El {
                 icon,
                 true,
                 current,
+                hover_reveal,
                 play.clone(),
             ))
             .child(
@@ -1865,7 +1868,7 @@ fn local_view(s: &State) -> El {
     page
 }
 
-fn sources_view(s: &State, compact: bool) -> El {
+fn sources_view(s: &State, compact: bool, hover_reveal: bool) -> El {
     let source = &s.source;
     let field = |key: &'static str,
                  title: &'static str,
@@ -2128,6 +2131,7 @@ fn sources_view(s: &State, compact: bool) -> El {
                 symbol,
                 enabled,
                 current,
+                hover_reveal,
                 play.clone(),
             ))
             .child(
@@ -2171,13 +2175,16 @@ fn sources_view(s: &State, compact: bool) -> El {
                         .truncate_fade(),
                     ),
             )
-            .child(actions::icon(
-                format!("source-save-{i}"),
-                format!("Download {} by {}", track.title, track.artist),
-                "download",
-                downloading,
-                false,
-                save.clone(),
+            .child(actions::reveal_on_hover(
+                actions::icon(
+                    format!("source-save-{i}"),
+                    format!("Download {} by {}", track.title, track.artist),
+                    "download",
+                    downloading,
+                    false,
+                    save.clone(),
+                ),
+                hover_reveal,
             ));
         page = page.child(actions::attach(
             s,

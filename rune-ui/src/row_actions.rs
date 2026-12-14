@@ -45,6 +45,15 @@ pub fn icon(
     )
 }
 
+/// Keep the action's slot in the row so revealing it never shifts the track title.
+pub fn reveal_on_hover(el: El, enabled: bool) -> El {
+    if enabled {
+        el.group_opacity(0., 1.)
+    } else {
+        el
+    }
+}
+
 pub fn sleeve(
     art: El,
     size: f32,
@@ -53,12 +62,15 @@ pub fn sleeve(
     symbol: &str,
     enabled: bool,
     active: bool,
+    hover_reveal: bool,
     apply: impl Fn(&mut State) + 'static,
 ) -> El {
     let title = title.into();
     let disc = (size * 0.56).clamp(27., 48.);
+    let key = key.into();
+    let overlay_key = format!("{key}-glyph");
     feedback(
-        el().key(key.into())
+        el().key(key)
             .role("button")
             .label(title.clone())
             .help(title)
@@ -69,8 +81,9 @@ pub fn sleeve(
             .radius(9.)
             .center()
             .child(art.absolute(0., 0.))
-            .child(
-                el().size(disc, disc)
+            .child(reveal_on_hover(
+                el().key(overlay_key)
+                    .size(disc, disc)
                     .radius(disc / 2.)
                     .center()
                     .fill(
@@ -82,7 +95,8 @@ pub fn sleeve(
                     )
                     .border(1., c(PRIMARY).alpha(0.23))
                     .child(orbit_icon(symbol, if active { 0x231711 } else { PRIMARY })),
-            )
+                hover_reveal && !active,
+            ))
             .on_press(move |s: &mut State| {
                 if enabled {
                     apply(s)
@@ -114,6 +128,7 @@ pub fn attach(
     let touch = id.clone();
     let open = id.clone();
     let base = base
+        .hover_group()
         .on_secondary_press(move |s: &mut State, _, _| toggle(s, &secondary))
         .on_long_press(move |s: &mut State, _, _| s.row_menu = Some(touch.clone()))
         .child(icon(

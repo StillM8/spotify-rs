@@ -88,5 +88,10 @@ own whole-playlist action. Spotify browsing without an eligible in-app player us
 Web Player action. A metadata-only catalog track offers details and source search; it only gets
 a play action once it is explicitly linked to a local file.
 
+On hover-capable devices, hover a track row or Tab to its controls to reveal the cover action
+and, for Music sources, the download shortcut. The cover itself stays visible, as do the
+active local/server track's play or pause control, the playlist header action, and the row
+ellipsis. On touch or other devices without hover, the shortcuts are visible without hovering.
+
 Right-click a supported music row, hold it, or use the ellipsis to reveal its available actions.
 Escape closes the open row menu.
