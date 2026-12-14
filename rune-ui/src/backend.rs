@@ -5,8 +5,10 @@
 
 use std::collections::HashMap;
 use std::io::{Read, Write};
-use std::net::{TcpListener, TcpStream};
-use std::sync::Arc;
+use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use anyhow::{Result, anyhow, bail};
@@ -19,13 +21,13 @@ use librespot::{
     },
     playback::{
         audio_backend,
-        config::{AudioFormat, PlayerConfig},
+        config::{AudioFormat, Bitrate, PlayerConfig},
         mixer::{self, MixerConfig},
         player::Player,
     },
 };
 use rspotify::{
-    AuthCodePkceSpotify, Config, Credentials, OAuth,
+    AuthCodePkceSpotify, CallbackError, Config, Credentials, OAuth, Token, TokenCallback,
     model::{
         AdditionalType, Id, Offset, PlayContextId, PlayableId, PlayableItem, PlaylistId,
         RepeatState, SearchType, TrackId,
@@ -36,7 +38,7 @@ use rspotify::{
 use tokio::sync::{mpsc, oneshot};
 use url::Url;
 
-use crate::config::{AppConfig, usable_client_id};
+use crate::config::{AppConfig, SpotifyQuality, usable_client_id};
 use crate::model::{
     AlbumView, ArtistView, DeviceView, PlaybackView, PlaylistView, SearchResults, TrackView,
 };
@@ -85,6 +87,7 @@ pub enum Cmd {
     },
     PlayContext(String),
     EnablePlayer,
+    Quality(SpotifyQuality),
     Resume,
     Pause,
     Next,
@@ -125,7 +128,10 @@ pub enum Ev {
         current: Option<TrackView>,
         upcoming: Vec<TrackView>,
     },
-    Search(SearchResults),
+    SearchDone {
+        query: String,
+        results: SearchResults,
+    },
     Playback(Option<PlaybackView>),
     Devices(Vec<DeviceView>),
     Status(String),
@@ -137,17 +143,20 @@ pub struct Backend {
     pub rx: mpsc::UnboundedReceiver<Ev>,
     events: mpsc::UnboundedSender<Ev>,
     wake: Wake,
+    stop: Option<oneshot::Sender<()>>,
 }
 
 impl Backend {
-    /// Starts the backend thread and restores a cached session if possible.
-    pub fn spawn(wake: impl Fn() + Send + Sync + 'static) -> Self {
+    /// One active worker, using only the selected profile's app registration and saved session.
+    pub fn spawn_for_profile(
+        profile_dir: Option<PathBuf>,
+        quality: SpotifyQuality,
+        wake: impl Fn() + Send + Sync + 'static,
+    ) -> Self {
         let wake: Wake = Arc::new(wake);
-        if let Some(parent) = AppConfig::token_cache_path().parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
         let (tx, mut cmd_rx) = mpsc::unbounded_channel();
         let (ev_tx, ev_rx) = mpsc::unbounded_channel();
+        let (stop, stopped) = oneshot::channel();
 
         let events = ev_tx.clone();
         let worker_wake = wake.clone();
@@ -160,17 +169,28 @@ impl Backend {
                     .build()
                     .expect("failed to build tokio runtime");
                 runtime.block_on(async move {
+                    let cache_path = AppConfig::token_cache_path_for(profile_dir.as_deref());
                     let mut worker = Worker {
                         spotify: None,
                         device_id: None,
                         player: None,
+                        profile_dir,
+                        cache_path,
+                        quality,
                         evs: ev_tx,
                         wake: worker_wake,
                     };
-                    worker.restore_session().await;
-                    while let Some(cmd) = cmd_rx.recv().await {
-                        worker.handle(cmd).await;
+                    tokio::select! {
+                        biased;
+                        _ = stopped => {}
+                        _ = async {
+                            worker.restore_session().await;
+                            while let Some(cmd) = cmd_rx.recv().await {
+                                worker.handle(cmd).await;
+                            }
+                        } => {}
                     }
+                    worker.stop_player().await;
                 });
             })
             .expect("failed to spawn backend thread");
@@ -180,6 +200,7 @@ impl Backend {
             rx: ev_rx,
             events,
             wake,
+            stop: Some(stop),
         }
     }
 
@@ -199,10 +220,21 @@ impl Backend {
     }
 }
 
+impl Drop for Backend {
+    fn drop(&mut self) {
+        if let Some(stop) = self.stop.take() {
+            let _ = stop.send(());
+        }
+    }
+}
+
 struct Worker {
     spotify: Option<AuthCodePkceSpotify>,
     device_id: Option<String>,
     player: Option<PlayerHandle>,
+    profile_dir: Option<PathBuf>,
+    cache_path: PathBuf,
+    quality: SpotifyQuality,
     evs: mpsc::UnboundedSender<Ev>,
     wake: Wake,
 }
@@ -210,6 +242,7 @@ struct Worker {
 /// The in-app Spotify Connect device powered by librespot.
 struct PlayerHandle {
     spirc: Spirc,
+    task: tokio::task::JoinHandle<()>,
 }
 
 impl Worker {
@@ -225,6 +258,21 @@ impl Worker {
     }
 
     async fn handle(&mut self, cmd: Cmd) {
+        // Spotify may omit a replacement refresh token. The file retains the previous one;
+        // keep the rspotify client's in-memory copy usable for its next refresh too.
+        if let Some(client) = &self.spotify {
+            let mut guard = client.token.lock().await.unwrap();
+            if let Some(token) = guard.as_mut()
+                && token.refresh_token.is_none()
+                && let Ok(Some(cached)) = AppConfig::load_spotify_token(
+                    &self.cache_path,
+                    &client.creds.id,
+                    self.profile_dir.is_none(),
+                )
+            {
+                token.refresh_token = cached.refresh_token;
+            }
+        }
         let playback_command = matches!(
             &cmd,
             Cmd::EnablePlayer
@@ -285,6 +333,11 @@ impl Worker {
                 let _ = self.load_devices().await;
                 Ok(())
             }
+            Cmd::Quality(quality) => {
+                // librespots reads bitrate when its native player is constructed.
+                self.quality = quality;
+                Ok(())
+            }
             Cmd::Resume => self.resume().await,
             Cmd::Pause => self.pause().await,
             Cmd::Next => self.next().await,
@@ -302,14 +355,21 @@ impl Worker {
     // ---------------------------------------------------------------- session
 
     async fn restore_session(&mut self) {
-        let cfg = AppConfig::load();
+        let cfg = AppConfig::load_for(self.profile_dir.as_deref());
         if !usable_client_id(&cfg.client_id) {
             return;
         }
-        let spotify = build_client(&cfg);
-        let Ok(Some(token)) = spotify.read_token_cache(true).await else {
+        let Ok(Some(token)) = AppConfig::load_spotify_token(
+            &self.cache_path,
+            &cfg.client_id,
+            self.profile_dir.is_none(),
+        ) else {
             return;
         };
+        let (spotify, _) = build_client(&cfg, &self.cache_path, token.refresh_token.clone(), true);
+        if !spotify.oauth.scopes.is_subset(&token.scopes) {
+            return;
+        }
         *spotify.token.lock().await.unwrap() = Some(token);
 
         match spotify.me().await {
@@ -320,9 +380,7 @@ impl Worker {
                     self.emit(Ev::Error(format!("{err:#}")));
                 }
             }
-            Err(err) => {
-                self.emit(Ev::Error(format!("Could not restore session: {err}")));
-            }
+            Err(err) => self.emit(Ev::Error(format!("Could not restore session: {err}"))),
         }
     }
 
@@ -335,12 +393,19 @@ impl Worker {
             client_id,
             redirect_uri: redirect_uri.trim().to_string(),
         };
-        cfg.save()?;
 
-        let mut spotify = build_client(&cfg);
-        let url = spotify.get_authorize_url(None)?;
+        let (mut spotify, allow_persist) = build_client(&cfg, &self.cache_path, None, false);
+        let mut url = Url::parse(&spotify.get_authorize_url(None)?)?;
+        url.query_pairs_mut().append_pair("show_dialog", "true");
+        let url: String = url.into();
+        // Acquire the listener first. This future owns it, so switching profiles drops it even
+        // while the official browser login is open.
+        let (listener, callback_path) = bind_callback(&cfg.redirect_uri)?;
         self.emit(Ev::AuthUrl(url.clone()));
-        if webbrowser::open(&url).is_err() {
+        let opened = tokio::task::spawn_blocking(move || webbrowser::open(&url).is_ok())
+            .await
+            .unwrap_or(false);
+        if !opened {
             self.emit(Ev::Status(
                 "Couldn't open a browser automatically - use the link shown".into(),
             ));
@@ -349,21 +414,25 @@ impl Worker {
             "Waiting for authorization in the browser…".into(),
         ));
 
-        let (tx, rx) = oneshot::channel();
-        spawn_callback_listener(cfg.redirect_uri.clone(), tx);
-
-        let (code, state) = match tokio::time::timeout(Duration::from_secs(300), rx).await {
-            Ok(Ok(Ok(pair))) => pair,
-            Ok(Ok(Err(msg))) => bail!(msg),
-            Ok(Err(_)) => bail!("Login listener stopped unexpectedly"),
-            Err(_) => bail!("Login timed out after 5 minutes"),
-        };
-        if state != spotify.oauth.state {
-            bail!("OAuth state mismatch - login aborted");
-        }
+        let code = tokio::time::timeout(
+            Duration::from_secs(300),
+            listen_for_callback(listener, callback_path, &spotify.oauth.state),
+        )
+        .await
+        .map_err(|_| anyhow!("Login timed out after 5 minutes"))??;
 
         spotify.request_token(&code).await?;
         let user = spotify.me().await?;
+        {
+            let token = spotify.token.lock().await.unwrap();
+            let token = token
+                .as_ref()
+                .ok_or_else(|| anyhow!("Spotify didn't return a token"))?;
+            cfg.save_for(self.profile_dir.as_deref())?;
+            AppConfig::save_spotify_token(&self.cache_path, &cfg.client_id, token)?;
+        }
+        allow_persist.store(true, Ordering::Relaxed);
+        self.stop_player().await;
         self.spotify = Some(spotify);
         self.emit(Ev::LoggedIn(display_name(&user)));
         self.emit(Ev::Status("Logged in to Spotify".into()));
@@ -372,13 +441,27 @@ impl Worker {
         Ok(())
     }
 
-    async fn logout(&mut self) -> Result<()> {
-        if let Some(player) = self.player.take() {
-            let _ = player.spirc.shutdown();
+    async fn stop_player(&mut self) {
+        if let Some(PlayerHandle { spirc, mut task }) = self.player.take() {
+            let _ = spirc.shutdown();
+            if tokio::time::timeout(Duration::from_millis(750), &mut task)
+                .await
+                .is_err()
+            {
+                task.abort();
+            }
         }
-        let _ = std::fs::remove_file(AppConfig::token_cache_path());
-        self.spotify = None;
         self.device_id = None;
+    }
+
+    async fn logout(&mut self) -> Result<()> {
+        self.stop_player().await;
+        match std::fs::remove_file(&self.cache_path) {
+            Ok(()) => {}
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => bail!("Couldn't remove this profile's saved Spotify sign-in"),
+        }
+        self.spotify = None;
         self.emit(Ev::LoggedOut);
         Ok(())
     }
@@ -417,7 +500,14 @@ impl Worker {
             audio_backend::find(None).ok_or_else(|| anyhow!("No audio backend available"))?;
         let audio_format = AudioFormat::default();
         let player = Player::new(
-            PlayerConfig::default(),
+            PlayerConfig {
+                bitrate: match self.quality {
+                    SpotifyQuality::Low96 => Bitrate::Bitrate96,
+                    SpotifyQuality::Standard160 => Bitrate::Bitrate160,
+                    SpotifyQuality::High320 => Bitrate::Bitrate320,
+                },
+                ..PlayerConfig::default()
+            },
             session.clone(),
             mixer.get_soft_volume(),
             move || backend(None, audio_format),
@@ -434,8 +524,8 @@ impl Worker {
             .await
             .map_err(|_| anyhow!("Timed out starting the in-app player"))?
             .map_err(|e| anyhow!("Could not start in-app player: {e}"))?;
-        tokio::spawn(task);
-        self.player = Some(PlayerHandle { spirc });
+        let task = tokio::spawn(task);
+        self.player = Some(PlayerHandle { spirc, task });
         self.device_id = Some(device_id);
         self.emit(Ev::Status(
             "Spotify-rs is now the selected playback device. Choose a track to play.".into(),
@@ -538,16 +628,16 @@ impl Worker {
     }
 
     async fn search(&mut self, query: String) -> Result<()> {
-        let query = query.trim().to_string();
-        if query.is_empty() {
+        let term = query.trim();
+        if term.is_empty() {
             return Ok(());
         }
         let (tracks, albums, artists) = {
             let spotify = self.client()?;
             tokio::join!(
-                spotify.search(&query, SearchType::Track, None, None, Some(30), None),
-                spotify.search(&query, SearchType::Album, None, None, Some(12), None),
-                spotify.search(&query, SearchType::Artist, None, None, Some(8), None),
+                spotify.search(term, SearchType::Track, None, None, Some(30), None),
+                spotify.search(term, SearchType::Album, None, None, Some(12), None),
+                spotify.search(term, SearchType::Artist, None, None, Some(8), None),
             )
         };
 
@@ -582,7 +672,7 @@ impl Worker {
                 })
                 .collect();
         }
-        self.emit(Ev::Search(results));
+        self.emit(Ev::SearchDone { query, results });
         Ok(())
     }
 
@@ -755,7 +845,12 @@ impl Worker {
 
 // ------------------------------------------------------------------ helpers
 
-fn build_client(cfg: &AppConfig) -> AuthCodePkceSpotify {
+fn build_client(
+    cfg: &AppConfig,
+    cache_path: &Path,
+    initial_refresh: Option<String>,
+    persist: bool,
+) -> (AuthCodePkceSpotify, Arc<AtomicBool>) {
     let creds = Credentials::new_pkce(&cfg.client_id);
     let oauth = OAuth {
         redirect_uri: cfg.redirect_uri.clone(),
@@ -771,13 +866,39 @@ fn build_client(cfg: &AppConfig) -> AuthCodePkceSpotify {
         ),
         ..Default::default()
     };
+    let allow_persist = Arc::new(AtomicBool::new(persist));
+    let save = Arc::clone(&allow_persist);
+    let cache_path = cache_path.to_owned();
+    let client_id = cfg.client_id.clone();
+    let previous_refresh = Mutex::new(initial_refresh);
     let config = Config {
-        cache_path: AppConfig::token_cache_path(),
-        token_cached: true,
+        // The library's default writer creates files with the process umask. Use an atomic,
+        // owner-only writer, also on refresh.
+        token_cached: false,
         token_refreshing: true,
+        token_callback_fn: Arc::new(Some(TokenCallback(Box::new(move |mut token: Token| {
+            let error = || {
+                CallbackError::CustomizedError(
+                    "Could not save the profile's Spotify sign-in".into(),
+                )
+            };
+            let mut previous = previous_refresh.lock().map_err(|_| error())?;
+            if token.refresh_token.is_none() {
+                token.refresh_token.clone_from(&previous);
+            }
+            if save.load(Ordering::Relaxed) {
+                AppConfig::save_spotify_token(&cache_path, &client_id, &token)
+                    .map_err(|_| error())?;
+            }
+            *previous = token.refresh_token;
+            Ok(())
+        })))),
         ..Default::default()
     };
-    AuthCodePkceSpotify::with_config(creds, oauth, config)
+    (
+        AuthCodePkceSpotify::with_config(creds, oauth, config),
+        allow_persist,
+    )
 }
 
 fn display_name(user: &rspotify::model::PrivateUser) -> String {
@@ -850,94 +971,150 @@ fn parse_context_uri(uri: &str) -> Result<PlayContextId<'_>> {
 
 // ------------------------------------------------------------- OAuth callback
 
-fn spawn_callback_listener(
-    redirect_uri: String,
-    tx: oneshot::Sender<Result<(String, String), String>>,
-) {
-    std::thread::Builder::new()
-        .name("oauth-callback".into())
-        .spawn(move || {
-            let _ = tx.send(listen_for_callback(&redirect_uri));
-        })
-        .ok();
+fn callback_destination(redirect_uri: &str) -> Result<(SocketAddr, String)> {
+    let url = Url::parse(redirect_uri).map_err(|_| anyhow!("Invalid Spotify callback URL"))?;
+    let ip: std::net::IpAddr = match url.host() {
+        Some(url::Host::Ipv4(ip)) => ip.into(),
+        Some(url::Host::Ipv6(ip)) => ip.into(),
+        _ => bail!("Use an explicit loopback address for the Spotify callback"),
+    };
+    let Some(port) = url.port().filter(|p| *p > 0) else {
+        bail!("Set a nonzero port in the Spotify callback URL");
+    };
+    if url.scheme() != "http"
+        || !ip.is_loopback()
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+    {
+        bail!("Use a local HTTP callback such as http://127.0.0.1:5588/login");
+    }
+    Ok((SocketAddr::new(ip, port), url.path().to_owned()))
 }
 
-fn listen_for_callback(redirect_uri: &str) -> Result<(String, String), String> {
-    let url = Url::parse(redirect_uri).map_err(|e| format!("Invalid redirect URI: {e}"))?;
-    let host = url.host_str().unwrap_or("127.0.0.1").to_string();
-    let port = url.port_or_known_default().unwrap_or(8888);
-    let listener = TcpListener::bind((host.as_str(), port))
-        .map_err(|e| format!("Could not listen on {host}:{port}: {e}"))?;
-    listener
-        .set_nonblocking(true)
-        .map_err(|e| format!("Could not configure login listener: {e}"))?;
+fn bind_callback(redirect_uri: &str) -> Result<(TcpListener, String)> {
+    let (address, path) = callback_destination(redirect_uri)?;
+    let listener = TcpListener::bind(address)
+        .map_err(|e| anyhow!("Could not listen on the Spotify callback port: {e}"))?;
+    listener.set_nonblocking(true)?;
+    Ok((listener, path))
+}
 
-    let deadline = Instant::now() + Duration::from_secs(300);
+async fn listen_for_callback(
+    listener: TcpListener,
+    callback_path: String,
+    expected_state: &str,
+) -> Result<String> {
     loop {
-        if Instant::now() > deadline {
-            return Err("Login timed out".into());
-        }
         match listener.accept() {
-            Ok((mut stream, _)) => {
-                let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
-                if let Some(result) = handle_callback_request(&mut stream) {
+            Ok((mut stream, peer)) if peer.ip().is_loopback() => {
+                stream.set_nonblocking(true)?;
+                let mut bytes = Vec::new();
+                let deadline = Instant::now() + Duration::from_secs(1);
+                let mut chunk = [0_u8; 1024];
+                while bytes.len() < 8192 && Instant::now() < deadline {
+                    match stream.read(&mut chunk) {
+                        Ok(0) => break,
+                        Ok(n) => {
+                            bytes.extend_from_slice(&chunk[..n]);
+                            if bytes.windows(4).any(|end| end == b"\r\n\r\n") {
+                                break;
+                            }
+                        }
+                        Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                            tokio::time::sleep(Duration::from_millis(20)).await;
+                        }
+                        Err(_) => break,
+                    }
+                }
+                if let Some(result) =
+                    handle_callback_request(&mut stream, &bytes, &callback_path, expected_state)
+                {
                     return result;
                 }
             }
-            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                std::thread::sleep(Duration::from_millis(100));
+            Ok(_) => {}
+            Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                tokio::time::sleep(Duration::from_millis(30)).await;
             }
-            Err(e) => return Err(format!("Login listener error: {e}")),
+            Err(err) => return Err(anyhow!("Spotify callback listener stopped: {err}")),
         }
     }
 }
 
-fn handle_callback_request(stream: &mut TcpStream) -> Option<Result<(String, String), String>> {
-    let mut buf = [0u8; 8192];
-    let read = stream.read(&mut buf).ok()?;
-    if read == 0 {
+fn callback_params(
+    request: &[u8],
+    callback_path: &str,
+    expected_state: &str,
+) -> Option<HashMap<String, String>> {
+    let request = std::str::from_utf8(request).ok()?;
+    if !request.contains("\r\n\r\n") {
         return None;
     }
-    let request = String::from_utf8_lossy(&buf[..read]);
-    let path = request
-        .lines()
-        .next()?
-        .split_whitespace()
-        .nth(1)?
-        .to_string();
-    let url = Url::parse(&format!("http://127.0.0.1{path}")).ok()?;
-    let params: HashMap<String, String> = url
-        .query_pairs()
-        .map(|(k, v)| (k.into_owned(), v.into_owned()))
-        .collect();
+    let mut line = request.lines().next()?.split_whitespace();
+    if line.next()? != "GET" {
+        return None;
+    }
+    let target = line.next()?;
+    if !target.starts_with('/') || target.starts_with("//") {
+        return None;
+    }
+    let url = Url::parse(&format!("http://127.0.0.1{target}")).ok()?;
+    if url.path() != callback_path || url.fragment().is_some() {
+        return None;
+    }
+    let mut params = HashMap::new();
+    for (key, value) in url.query_pairs() {
+        if params
+            .insert(key.into_owned(), value.into_owned())
+            .is_some()
+        {
+            return None;
+        }
+    }
+    (params.get("state")?.as_str() == expected_state).then_some(params)
+}
 
-    if let Some(error) = params.get("error") {
+fn handle_callback_request(
+    stream: &mut TcpStream,
+    request: &[u8],
+    callback_path: &str,
+    expected_state: &str,
+) -> Option<Result<String>> {
+    // An old profile's browser tab or any unrelated browser request must not end this login.
+    let Some(params) = callback_params(request, callback_path, expected_state) else {
+        respond(
+            stream,
+            404,
+            "Sign-in no longer active",
+            "<h1>This sign-in is no longer active.</h1><p>Return to Rune to open the current link.</p>",
+            false,
+        );
+        return None;
+    };
+
+    if params.contains_key("error") {
         respond(
             stream,
             200,
             "Login failed",
-            &format!(
-                "<div class=\"badge\">✕</div><h1>Login failed</h1>\
-                 <p>{}</p><p>Return to Spotify-rs and try again.</p>",
-                html_escape(error)
-            ),
+            "<div class=\"badge\">✕</div><h1>Authorization was not completed</h1>\
+             <p>Return to Rune and try again.</p>",
             false,
         );
-        return Some(Err(format!("Spotify authorization failed: {error}")));
+        return Some(Err(anyhow!("Spotify authorization was not completed")));
     }
-    if let Some(code) = params.get("code") {
+    if let Some(code) = params.get("code").filter(|code| !code.is_empty()) {
         respond(
             stream,
             200,
-            "Login complete",
-            "<div class=\"badge\">✓</div><h1>You're logged in</h1>\
-             <p>You can close this tab and return to Spotify-rs.</p>",
+            "Authorization received",
+            "<div class=\"badge\">✓</div><h1>Authorization received</h1>\
+             <p>You can close this tab and check your sign-in in Rune.</p>",
             true,
         );
-        return Some(Ok((
-            code.clone(),
-            params.get("state").cloned().unwrap_or_default(),
-        )));
+        return Some(Ok(code.clone()));
     }
 
     respond(stream, 404, "Not found", "<h1>Not found</h1>", false);
@@ -970,27 +1147,37 @@ fn respond(stream: &mut TcpStream, status: u16, title: &str, body: &str, success
     let _ = write!(
         stream,
         "HTTP/1.1 {status} {reason}\r\nContent-Type: text/html; charset=utf-8\r\n\
-         Content-Length: {}\r\nConnection: close\r\n\r\n{html}",
+         Content-Length: {}\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nConnection: close\r\n\r\n{html}",
         html.len()
     );
     let _ = stream.flush();
 }
 
-fn html_escape(text: &str) -> String {
-    text.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{html_escape, parse_context_uri};
+    use super::{callback_destination, callback_params, parse_context_uri};
     use rspotify::model::PlayContextId;
 
     #[test]
-    fn escapes_html() {
-        assert_eq!(html_escape("<script>\"&"), "&lt;script&gt;&quot;&amp;");
+    fn callback_is_loopback_only_and_ignores_old_profile_state() {
+        assert!(callback_destination("http://127.0.0.1:5588/login").is_ok());
+        assert!(callback_destination("http://[::1]:5588/login").is_ok());
+        assert!(callback_destination("http://0.0.0.0:5588/login").is_err());
+        assert!(callback_destination("http://localhost:5588/login").is_err());
+        let request = |target| format!("GET {target} HTTP/1.1\r\nHost: 127.0.0.1:5588\r\n\r\n");
+        let parse =
+            |target| callback_params(request(target).as_bytes(), "/login", "new-profile-state");
+        assert!(parse("/login?code=old&state=old-profile-state").is_none());
+        assert!(parse("/login?error=access_denied&state=old-profile-state").is_none());
+        assert!(parse("/wrong?code=fake&state=new-profile-state").is_none());
+        assert!(parse("/login?code=fake&state=new-profile-state&state=other").is_none());
+        assert_eq!(
+            parse("/login?code=good&state=new-profile-state")
+                .unwrap()
+                .get("code")
+                .map(String::as_str),
+            Some("good")
+        );
     }
 
     #[test]

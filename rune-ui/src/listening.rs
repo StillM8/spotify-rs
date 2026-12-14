@@ -102,7 +102,11 @@ impl Listening {
 
     pub fn load() -> Result<Self, String> {
         let dir = dirs::data_local_dir().ok_or("No private app data directory is available.")?;
-        Self::load_at(dir.join("spotify-rs").join("listening.json"))
+        Self::load_in(&dir.join("spotify-rs"))
+    }
+
+    pub fn load_in(root: &Path) -> Result<Self, String> {
+        Self::load_at(root.join("listening.json"))
     }
 
     fn load_at(file: PathBuf) -> Result<Self, String> {

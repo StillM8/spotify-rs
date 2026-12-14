@@ -1,6 +1,10 @@
 //! Local playback reads only a user-selected MP3 or FLAC from disk.
 //! It neither starts the Spotify backend nor opens a network stream.
 
+#[path = "local_eq.rs"]
+mod local_eq;
+pub use local_eq::EqPreset;
+use local_eq::{EqControl, Equalized};
 use rodio::{Decoder, OutputStream, OutputStreamBuilder, Sink, Source};
 use std::{
     fs::{self, File},
@@ -31,6 +35,7 @@ pub struct LocalAudio {
     snapshot: AudioSnapshot,
     worker: Option<Worker>,
     file_revision: u64,
+    equalizer: EqControl,
 }
 
 struct Worker {
@@ -48,6 +53,11 @@ enum Command {
 }
 
 impl LocalAudio {
+    /// Apply the EQ to future samples without reopening or restarting playback.
+    pub fn configure_eq(&self, preset: EqPreset, bypass_flac: bool) {
+        self.equalizer.set(preset, bypass_flac);
+    }
+
     pub fn open(&mut self, path: impl Into<PathBuf>) {
         let path = path.into();
         self.file_revision = self.file_revision.wrapping_add(1);
@@ -132,9 +142,10 @@ impl LocalAudio {
         if self.worker.is_none() {
             let (commands, rx) = mpsc::channel();
             let (tx, updates) = mpsc::channel();
+            let eq = self.equalizer.clone();
             if let Err(e) = thread::Builder::new()
                 .name("local-audio".into())
-                .spawn(move || audio_worker(rx, tx))
+                .spawn(move || audio_worker(rx, tx, eq))
             {
                 self.failed(format!("Couldn’t start local audio: {e}"));
                 return;
@@ -175,7 +186,11 @@ fn format_for(path: &Path) -> Option<&'static str> {
     }
 }
 
-fn start_file(snapshot: &mut AudioSnapshot, path: &Path) -> Result<PlayingFile, String> {
+fn start_file(
+    snapshot: &mut AudioSnapshot,
+    path: &Path,
+    eq: &EqControl,
+) -> Result<PlayingFile, String> {
     let format = format_for(path).ok_or("Choose an MP3 or FLAC file.")?;
     let metadata = fs::metadata(path).map_err(|e| format!("Couldn’t read the file: {e}"))?;
     if !metadata.is_file() {
@@ -192,7 +207,7 @@ fn start_file(snapshot: &mut AudioSnapshot, path: &Path) -> Result<PlayingFile, 
         .map_err(|e| format!("Couldn’t open a local audio output: {e}"))?;
     stream.log_on_drop(false);
     let sink = Sink::connect_new(stream.mixer());
-    sink.append(source);
+    sink.append(Equalized::new(source, eq.clone(), format == "FLAC"));
     snapshot.playing = true;
     snapshot.seekable = true;
     snapshot.ended = false;
@@ -202,7 +217,7 @@ fn start_file(snapshot: &mut AudioSnapshot, path: &Path) -> Result<PlayingFile, 
     })
 }
 
-fn audio_worker(commands: Receiver<Command>, updates: Sender<(u64, AudioSnapshot)>) {
+fn audio_worker(commands: Receiver<Command>, updates: Sender<(u64, AudioSnapshot)>, eq: EqControl) {
     let mut revision = 0;
     let mut snap = AudioSnapshot::default();
     let mut player: Option<PlayingFile> = None;
@@ -221,7 +236,7 @@ fn audio_worker(commands: Receiver<Command>, updates: Sender<(u64, AudioSnapshot
                     path: Some(path.clone()),
                     ..AudioSnapshot::default()
                 };
-                match start_file(&mut snap, &path) {
+                match start_file(&mut snap, &path, &eq) {
                     Ok(p) => player = Some(p),
                     Err(e) => snap.error = Some(e),
                 }
@@ -246,7 +261,7 @@ fn audio_worker(commands: Receiver<Command>, updates: Sender<(u64, AudioSnapshot
                     snap.playing = play;
                 } else if play && let Some(path) = snap.path.clone() {
                     snap.position = Duration::ZERO;
-                    match start_file(&mut snap, &path) {
+                    match start_file(&mut snap, &path, &eq) {
                         Ok(p) => player = Some(p),
                         Err(e) => snap.error = Some(e),
                     }

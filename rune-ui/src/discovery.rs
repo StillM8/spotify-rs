@@ -7,7 +7,13 @@ use crate::{
     state::{Page, State},
 };
 use rune::TextEdit;
-use std::{collections::HashMap, fs, path::Path, time::Instant};
+use std::{
+    collections::HashMap,
+    fs,
+    io::{Read, Write},
+    path::{Path, PathBuf},
+    time::Instant,
+};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum CatalogTab {
@@ -36,6 +42,7 @@ pub struct Discovery {
     pub notice: String,
     pub show_catalog_file: bool,
     pub tracking: bool,
+    tracking_path: Option<PathBuf>,
     pub confirm_clear: bool,
 }
 
@@ -67,25 +74,58 @@ impl Default for Discovery {
             notice,
             show_catalog_file: false,
             tracking: false,
+            tracking_path: None,
             confirm_clear: false,
         }
     }
 }
 
-fn preference_file() -> Option<std::path::PathBuf> {
-    dirs::data_local_dir().map(|dir| dir.join("spotify-rs").join("listen-on-this-device"))
+fn tracking_enabled(path: &Path) -> bool {
+    if !fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file() && meta.len() == 1) {
+        return false;
+    }
+    let mut bytes = Vec::with_capacity(2);
+    fs::File::open(path)
+        .and_then(|file| file.take(2).read_to_end(&mut bytes))
+        .is_ok()
+        && bytes == b"1"
+}
+
+fn save_tracking_marker(path: &Path) -> std::io::Result<()> {
+    let parent = path.parent().ok_or(std::io::ErrorKind::InvalidInput)?;
+    fs::create_dir_all(parent)?;
+    let mut file = tempfile::NamedTempFile::new_in(parent)?;
+    file.write_all(b"1")?;
+    file.as_file().sync_all()?;
+    file.persist(path).map_err(|err| err.error)?;
+    Ok(())
 }
 
 impl Discovery {
     pub fn load_private(&mut self) {
-        match CatalogLinks::load() {
+        if let Some(dir) = dirs::data_local_dir() {
+            self.load_private_in(&dir.join("spotify-rs"));
+        }
+    }
+
+    /// Switch the private storage scope without retaining the previous profile's records.
+    pub fn load_private_in(&mut self, root: &Path) {
+        self.links = CatalogLinks::transient();
+        self.listens = Listening::transient();
+        self.tracking = false;
+        self.tracking_path = None;
+        self.confirm_clear = false;
+        self.notice.clear();
+        match CatalogLinks::load_in(root) {
             Ok(links) => self.links = links,
             Err(err) => self.notice = err,
         }
-        match Listening::load() {
+        match Listening::load_in(root) {
             Ok(history) => {
                 self.listens = history;
-                self.tracking = preference_file().is_some_and(|f| f.is_file());
+                let path = root.join("listen-on-this-device");
+                self.tracking = tracking_enabled(&path);
+                self.tracking_path = Some(path);
             }
             Err(err) => self.notice = err,
         }
@@ -269,15 +309,14 @@ impl Discovery {
 
     pub fn toggle_tracking(&mut self) {
         let enable = !self.tracking;
-        let Some(path) = preference_file() else {
+        let Some(path) = self.tracking_path.as_deref() else {
             self.notice = "This device does not have a local app data folder.".into();
             return;
         };
         let result = if enable {
-            fs::create_dir_all(path.parent().unwrap_or(Path::new(".")))
-                .and_then(|_| fs::write(&path, b"1"))
+            save_tracking_marker(path)
         } else {
-            match fs::remove_file(&path) {
+            match fs::remove_file(path) {
                 Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
                 other => other,
             }

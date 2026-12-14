@@ -33,8 +33,16 @@ enum Route {
     Spotify,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LocalFinish {
+    Stop,
+    Replay,
+    Advance { wrap: bool },
+}
+
 pub struct Transport {
     route: Route,
+    autoplay: bool,
     local_shuffle: bool,
     local_repeat: RepeatMode,
     // Store the shuffled order for the current library so Previous reverses Next.
@@ -53,6 +61,7 @@ impl Default for Transport {
             ^ u64::from(std::process::id());
         Self {
             route: Route::Auto,
+            autoplay: true,
             local_shuffle: false,
             local_repeat: RepeatMode::Off,
             shuffle_library: vec![],
@@ -70,6 +79,27 @@ impl Transport {
 
     pub fn use_spotify(&mut self) {
         self.route = Route::Spotify;
+    }
+
+    pub fn set_autoplay(&mut self, enabled: bool) {
+        self.autoplay = enabled;
+    }
+
+    pub fn set_local_shuffle(&mut self, enabled: bool) {
+        if self.local_shuffle != enabled {
+            self.local_shuffle = enabled;
+            self.shuffle_library.clear();
+            self.shuffle_order.clear();
+        }
+    }
+
+    fn local_finish(&self) -> LocalFinish {
+        match self.local_repeat {
+            RepeatMode::Track => LocalFinish::Replay,
+            RepeatMode::Context => LocalFinish::Advance { wrap: true },
+            RepeatMode::Off if self.autoplay => LocalFinish::Advance { wrap: false },
+            RepeatMode::Off => LocalFinish::Stop,
+        }
     }
 
     fn neighbour(
@@ -282,9 +312,8 @@ impl State {
                     self.skip_local(forward, wrap)
                 }
                 Action::Shuffle => {
-                    self.transport.local_shuffle = !self.transport.local_shuffle;
-                    self.transport.shuffle_library.clear();
-                    self.transport.shuffle_order.clear();
+                    self.transport
+                        .set_local_shuffle(!self.transport.local_shuffle);
                     true
                 }
                 Action::Repeat => {
@@ -322,25 +351,24 @@ impl State {
         {
             return true;
         }
-        match self.transport.local_repeat {
-            RepeatMode::Track => self.local_audio.play(),
-            RepeatMode::Context => {
-                self.skip_local(true, true);
+        match self.transport.local_finish() {
+            LocalFinish::Replay => self.local_audio.play(),
+            LocalFinish::Advance { wrap } => {
+                self.skip_local(true, wrap);
             }
-            RepeatMode::Off => {
-                self.skip_local(true, false);
-            }
+            LocalFinish::Stop => {}
         }
         true
     }
 
     fn play_first_local(&mut self) -> bool {
-        let Some(next) = self
+        let files = self
             .library
             .entries()
-            .first()
+            .iter()
             .map(|entry| entry.path.clone())
-        else {
+            .collect();
+        let Some(next) = self.transport.neighbour(files, None, true, false) else {
             return false;
         };
         self.play_local(next);
@@ -557,6 +585,18 @@ fn keyboard_action(event: &KeyEvent) -> Option<Action> {
 mod tests {
     use super::*;
     use rune::Mods;
+
+    #[test]
+    fn autoplay_off_stops_at_end_unless_repeat_is_explicit() {
+        let mut t = Transport::default();
+        assert_eq!(t.local_finish(), LocalFinish::Advance { wrap: false });
+        t.set_autoplay(false);
+        assert_eq!(t.local_finish(), LocalFinish::Stop);
+        t.local_repeat = RepeatMode::Track;
+        assert_eq!(t.local_finish(), LocalFinish::Replay);
+        t.local_repeat = RepeatMode::Context;
+        assert_eq!(t.local_finish(), LocalFinish::Advance { wrap: true });
+    }
 
     #[test]
     fn shortcuts_ignore_typing_and_altgr() {

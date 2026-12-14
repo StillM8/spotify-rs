@@ -38,6 +38,13 @@ playback does not stream or upload the file. A path in a cloud-sync folder may s
 sync provider to fetch that file. Playback works with your OS audio device and may be resampled
 by the device's mixer; this does not claim bit-perfect output or Spotify Lossless support.
 
+## Profiles, global search, and settings
+
+Use the top bar to switch listeners, search local/catalog/Spotify music, or change Settings.
+Each profile keeps its own library, listening data, preferences, and Spotify session. See
+[profiles and settings](docs/profiles-and-settings.md) for scope, sound options, and
+how to preview and exchange a public profile card.
+
 ## Orbit player and shortcuts
 
 Start playing a track to reveal **Orbit**. Click the title or chevron to expand the floating glass
@@ -55,6 +62,7 @@ Use **Ctrl** on Windows/Linux and **Command** on macOS:
 | Ctrl/⌘ + Shift + S / R | Shuffle / cycle repeat |
 | Ctrl/⌘ + Shift + P | Expand or collapse Orbit |
 | Ctrl/⌘ + Shift + K | Show shortcuts |
+| Ctrl/⌘ + K | Focus global search |
 
 Shortcuts don't intercept typing in text fields. Supported hardware media keys work when Rune
 receives them; this is not a global system-wide hotkey service.
@@ -91,7 +99,7 @@ cargo run --locked -- --scene home --prefer reduce-motion --snap home.png
 
 Snapshot scenes: `login`, `home`, `playlist`, `search`, `liked`, `queue`, `local`, `sources`,
 `orbit`, `orbit-mini`, `shortcuts`, `catalog`, `catalog-albums`, `catalog-detail`,
-`catalog-listening`, and `catalog-sharing`.
+`catalog-listening`, `catalog-sharing`, `profiles`, `settings`, `settings-es`, and `settings-zoom`.
 The abstract playlist sleeves are drawn locally and are not official Spotify artwork.
 Page transitions, cover entrances, and press/hover feedback use Rune's system Reduce Motion preference.
 Headless rendering needs a compatible GPU adapter; Linux software Vulkan also works.

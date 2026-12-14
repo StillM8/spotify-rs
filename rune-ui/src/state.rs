@@ -1,5 +1,5 @@
 use crate::backend::{Backend, Cmd, Ev, RepeatMode};
-use crate::config::{AppConfig, BUILTIN_CLIENT_ID, usable_client_id};
+use crate::config::{AppConfig, SpotifyQuality, usable_client_id};
 use crate::model::*;
 use rune::TextEdit;
 
@@ -14,10 +14,28 @@ pub enum Page {
     Local,
     Sources,
     Catalog,
+    Profile,
+    Settings,
 }
 
 pub struct State {
     pub backend: Option<Backend>,
+    pub profiles: crate::profiles::Profiles,
+    pub preferences: crate::preferences::Preferences,
+    pub settings_tab: crate::settings_view::SettingsTab,
+    pub profile_panel: crate::profile_runtime::ProfilePanel,
+    pub profile_persistence: bool,
+    pub worker_wake: Option<rune::Waker>,
+    pub parked_sources: std::collections::HashMap<String, crate::server::Source>,
+    pub profile_downloads_bytes: u64,
+    pub proxy_draft: TextEdit,
+    pub preferences_status: String,
+    pub applied_bitrate: Option<SpotifyQuality>,
+    pub applied_shuffle: Option<bool>,
+    pub spotify_search_query: Option<String>,
+    pub spotify_artist_uri: Option<String>,
+    provider_search: Option<(String, String)>,
+
     pub demo: bool,
     pub local_only: bool,
     pub transport: crate::transport::Transport,
@@ -67,9 +85,24 @@ pub struct State {
 
 impl State {
     pub fn new() -> Self {
-        let cfg = AppConfig::load();
+        let cfg = AppConfig::default();
         Self {
             backend: None,
+            profiles: crate::profiles::Profiles::transient(),
+            preferences: Default::default(),
+            settings_tab: Default::default(),
+            profile_panel: Default::default(),
+            profile_persistence: false,
+            worker_wake: None,
+            parked_sources: Default::default(),
+            profile_downloads_bytes: 0,
+            proxy_draft: TextEdit::new(""),
+            preferences_status: String::new(),
+            applied_bitrate: None,
+            applied_shuffle: None,
+            spotify_search_query: None,
+            spotify_artist_uri: None,
+            provider_search: None,
             demo: false,
             local_only: false,
             transport: Default::default(),
@@ -82,11 +115,7 @@ impl State {
             account: None,
             logging_in: false,
             advanced: false,
-            client_id: TextEdit::new(if !usable_client_id(&cfg.client_id) {
-                BUILTIN_CLIENT_ID.into()
-            } else {
-                cfg.client_id
-            }),
+            client_id: TextEdit::new(cfg.client_id),
             redirect: TextEdit::new(cfg.redirect_uri),
             login_url: None,
             query: TextEdit::new(""),
@@ -156,13 +185,6 @@ impl State {
         }
     }
 
-    pub fn load_local_library(&mut self) {
-        match crate::library::LocalLibrary::load() {
-            Ok(library) => self.library = library,
-            Err(e) => self.library_status = format!("{e} Changes will not be saved this session."),
-        }
-    }
-
     pub fn add_local_paths(&mut self, paths: &[std::path::PathBuf]) {
         self.library_status = match self.library.add_many(paths) {
             Ok(0) => "Already in your library.".into(),
@@ -222,6 +244,7 @@ impl State {
             }
             Ok(Reply::Audio(file, true, _)) => match crate::server::keep_download(file) {
                 Ok(path) => {
+                    self.profile_downloads_bytes = self.source.downloads_bytes();
                     self.add_local_paths(&[path]);
                     self.source.status =
                         format!("Downloaded to this device. {}", self.library_status);
@@ -325,15 +348,44 @@ impl State {
     }
 
     pub fn search(&mut self) {
-        let query = self.query.text.trim().to_owned();
-        if query.is_empty() {
+        self.spotify_artist_uri = None;
+        let query = self.query.text.trim().chars().take(200).collect::<String>();
+        let request = query.clone();
+        self.search_with(query, request);
+    }
+
+    pub fn search_spotify_artist(&mut self, name: String, uri: String) {
+        let name: String = name
+            .chars()
+            .filter(|ch| !ch.is_control() && *ch != '"')
+            .take(120)
+            .collect();
+        if name.is_empty() || !uri.starts_with("spotify:artist:") {
             return;
         }
+        self.query = TextEdit::new(&name);
+        self.spotify_artist_uri = Some(uri);
+        self.search_with(name.clone(), format!("artist:\"{name}\""));
+    }
+
+    fn search_with(&mut self, display: String, request: String) {
         self.page = Page::Search;
-        self.searched = true;
-        if self.demo {
+        self.pending = false;
+        self.searched = !display.is_empty();
+        self.spotify_search_query = None;
+        self.provider_search = None;
+        self.results = SearchResults::default();
+        if display.is_empty() {
+            return;
+        }
+        if self.demo && self.account.is_some() {
+            let artist = self.spotify_artist_uri.is_some();
+            let tracks = demo_tracks()
+                .into_iter()
+                .filter(|track| !artist || track.artists.eq_ignore_ascii_case(&display))
+                .collect();
             self.results = SearchResults {
-                tracks: demo_tracks(),
+                tracks,
                 albums: vec![AlbumView {
                     name: "Hurry Up, We're Dreaming".into(),
                     artists: "M83".into(),
@@ -344,9 +396,11 @@ impl State {
                     uri: "spotify:artist:63MQldklfxkjYDoUE4Tppz".into(),
                 }],
             };
-        } else {
+            self.spotify_search_query = Some(display);
+        } else if self.account.is_some() && self.backend.is_some() {
             self.pending = true;
-            self.send(Cmd::Search(query));
+            self.provider_search = Some((request.clone(), display));
+            self.send(Cmd::Search(request));
         }
     }
 
@@ -451,38 +505,33 @@ impl State {
                     self.account = Some(name);
                     self.logging_in = false;
                     self.login_url = None;
-                    self.page = Page::Home;
                     self.status.clear();
                 }
                 Ev::LoggedOut => {
-                    let backend = self.backend.take();
-                    let local_audio = std::mem::take(&mut self.local_audio);
-                    let local_covers = std::mem::take(&mut self.local_covers);
-                    let source = std::mem::take(&mut self.source);
-                    let server_audio = self.server_audio.take();
-                    let server_track_label = self.server_track_label.take();
-                    let control_api = self.control_api.take();
-                    let transport = std::mem::take(&mut self.transport);
-                    let discovery = std::mem::take(&mut self.discovery);
-                    let library = std::mem::replace(
-                        &mut self.library,
-                        crate::library::LocalLibrary::transient(),
-                    );
-                    let library_status = std::mem::take(&mut self.library_status);
-                    let local_path = std::mem::replace(&mut self.local_path, TextEdit::new(""));
-                    *self = Self::new();
-                    self.backend = backend;
-                    self.local_audio = local_audio;
-                    self.local_covers = local_covers;
-                    self.source = source;
-                    self.server_audio = server_audio;
-                    self.server_track_label = server_track_label;
-                    self.control_api = control_api;
-                    self.transport = transport;
-                    self.discovery = discovery;
-                    self.library = library;
-                    self.library_status = library_status;
-                    self.local_path = local_path;
+                    self.account = None;
+                    self.logging_in = false;
+                    self.login_url = None;
+                    self.premium = false;
+                    self.playback = None;
+                    self.playback_at = None;
+                    self.playlists.clear();
+                    self.tracks.clear();
+                    self.tracks_total = 0;
+                    self.selected = None;
+                    self.liked.clear();
+                    self.liked_total = 0;
+                    self.current = None;
+                    self.queue.clear();
+                    self.results = SearchResults::default();
+                    self.spotify_search_query = None;
+                    self.spotify_artist_uri = None;
+                    self.provider_search = None;
+                    self.last_uri = None;
+                    self.devices.clear();
+                    self.devices_open = false;
+                    self.pending = false;
+                    self.page = Page::Profile;
+                    self.profile_panel.message = "Signed out of Spotify for this profile.".into();
                 }
                 Ev::PlayerReady => self.premium = true,
                 Ev::NeedsPremium => self.premium = false,
@@ -528,10 +577,16 @@ impl State {
                         self.pending = false;
                     }
                 }
-                Ev::Search(results) => {
-                    self.results = results;
-                    if self.page == Page::Search {
-                        self.pending = false;
+                Ev::SearchDone { query, results } => {
+                    if let Some((expected, display)) = &self.provider_search
+                        && query == *expected
+                    {
+                        self.spotify_search_query = Some(display.clone());
+                        self.results = results;
+                        self.provider_search = None;
+                        if self.page == Page::Search {
+                            self.pending = false;
+                        }
                     }
                 }
                 Ev::Playback(playback) => {

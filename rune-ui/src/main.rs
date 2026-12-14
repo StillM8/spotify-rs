@@ -11,7 +11,14 @@ mod local_audio;
 mod local_cover;
 mod model;
 mod playlist_share;
+mod preferences;
+mod profile_card;
+mod profile_runtime;
+mod profile_view;
+mod profiles;
+mod search_view;
 mod server;
+mod settings_view;
 mod spotify_link;
 mod state;
 mod transport;
@@ -31,13 +38,9 @@ fn main() {
         on_key: Some(window_key),
         setup: Some(|s, wake| {
             if !s.demo {
-                s.load_local_library();
-                s.discovery.load_private();
-                s.source.load_settings();
+                s.worker_wake = Some(wake.clone());
                 let api_wake = wake.clone();
-                if !s.local_only {
-                    s.backend = Some(backend::Backend::spawn(move || wake()));
-                }
+                s.restart_backend();
                 if let Some(path) = std::env::var_os("RUNE_CONTROL_TOKEN_FILE") {
                     let port = std::env::var("RUNE_CONTROL_PORT").ok()
                         .map_or(Some(control_api::DEFAULT_PORT), |v| v.parse::<u16>().ok().filter(|p| *p != 0));
@@ -90,6 +93,27 @@ fn main() {
             changed
         }),
         scenes: &[
+            ("profiles", |s| {
+                s.demo = true;
+                let _ = s.profiles.rename_active("Alex");
+                let _ = s.profiles.create("Guest");
+                s.profile_panel.rename_name = rune::TextEdit::new("Alex");
+                s.navigate(state::Page::Profile);
+            }),
+            ("settings", |s| {
+                s.demo = true;
+                s.navigate(state::Page::Settings);
+            }),
+            ("settings-es", |s| {
+                s.demo = true;
+                s.preferences.language = preferences::Language::Spanish;
+                s.navigate(state::Page::Settings);
+            }),
+            ("settings-zoom", |s| {
+                s.demo = true;
+                s.preferences.zoom_percent = 130;
+                s.navigate(state::Page::Settings);
+            }),
             ("orbit", |s| {
                 s.seed();
                 s.seed_transport_demo();
@@ -161,7 +185,7 @@ fn main() {
         ],
         ..AppSpec::new(
             "Spotify-rs · Rune",
-            (1140., 760.),
+            profile_runtime::startup_dimensions(),
             initial_state,
             view::render,
         )
@@ -200,13 +224,18 @@ fn read_control_token(path: &Path) -> io::Result<String> {
 
 fn initial_state() -> State {
     let mut state = State::new();
-    let mut args = std::env::args_os().skip(1);
+    let args = std::env::args_os().skip(1).collect::<Vec<_>>();
+    let preview = args.iter().any(|arg| arg == "--scene" || arg == "--demo");
+    if !preview {
+        state.initialize_profiles();
+    }
+    let mut args = args.into_iter();
     while let Some(arg) = args.next() {
         if arg == "--demo" {
             state.seed();
         } else if arg == "--local-file" {
             if let Some(path) = args.next() {
-                state.local_only = true; // Do not start the Spotify backend for this launch.
+                state.local_only = true;
                 state.navigate(state::Page::Local);
                 state.local_path = rune::TextEdit::new(path.to_string_lossy());
                 state.play_local(std::path::PathBuf::from(path));
@@ -230,6 +259,11 @@ fn window_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
     }
     if tx.text_focused() {
         return false;
+    }
+    if !event.mods.shift && event.is_command('k') {
+        s.navigate(state::Page::Search);
+        tx.focus("query", true);
+        return true;
     }
     if event.mods.shift && event.is_command('k') {
         s.shortcuts_open = !s.shortcuts_open;
@@ -413,6 +447,52 @@ mod navigation_tests {
             rt.state.discovery.playlist.entries()[0].id,
             "demo-glass-tide"
         );
+    }
+
+    #[test]
+    fn profile_switch_never_carries_live_account_or_preferences() {
+        let env = Env {
+            system_dark: true,
+            scale: 1.0,
+        };
+        let mut s = State::new();
+        s.seed_transport_demo();
+        let other = s.profiles.create("Second listener").unwrap();
+        s.preferences.zoom_percent = 115;
+        s.query = rune::TextEdit::new("first listener query");
+        s.navigate(Page::Profile);
+        let mut rt = Runtime::new(s, view::render, (1140.0, 760.0), env);
+        rt.frame(0.);
+        click(&mut rt, &format!("switch-profile-{other}"));
+        assert_eq!(rt.state.profiles.active().id, other);
+        assert!(rt.state.account.is_none());
+        assert!(rt.state.query.text.is_empty());
+        assert!(rt.state.playlists.is_empty());
+        assert!(rt.state.playback.is_none());
+        assert_eq!(rt.state.preferences.zoom_percent, 100);
+        assert!(!rt.state.profile_panel.share_counts);
+        assert!(rt.find("top-settings").is_some());
+    }
+
+    #[test]
+    fn signed_out_search_and_settings_are_reachable_from_top_bar() {
+        let env = Env {
+            system_dark: true,
+            scale: 1.0,
+        };
+        let mut s = State::new();
+        s.demo = true;
+        s.query = rune::TextEdit::new("Glass Tide");
+        let mut rt = Runtime::new(s, view::render, (740.0, 550.0), env);
+        rt.frame(0.);
+        click(&mut rt, "search-submit");
+        assert_eq!(rt.state.page, Page::Search);
+        assert!(rt.state.account.is_none());
+        assert!(!rt.state.pending);
+        click(&mut rt, "top-settings");
+        assert_eq!(rt.state.page, Page::Settings);
+        click(&mut rt, "settings-tab-playback");
+        assert!(rt.find("settings-tab-display").is_some());
     }
 
     #[test]

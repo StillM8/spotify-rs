@@ -47,7 +47,11 @@ impl CatalogLinks {
 
     pub fn load() -> Result<Self, String> {
         let dir = dirs::data_local_dir().ok_or("No private app data directory is available.")?;
-        Self::load_at(dir.join("spotify-rs").join("catalog-links.json"))
+        Self::load_in(&dir.join("spotify-rs"))
+    }
+
+    pub fn load_in(root: &Path) -> Result<Self, String> {
+        Self::load_at(root.join("catalog-links.json"))
     }
 
     /// The selected file on this device, even if it was later moved or disconnected.

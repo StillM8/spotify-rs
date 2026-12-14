@@ -51,7 +51,11 @@ impl LocalLibrary {
     pub fn load() -> Result<Self, String> {
         let directory =
             dirs::data_local_dir().ok_or("No local app data directory is available.")?;
-        Self::load_at(directory.join("spotify-rs").join("local-library.json"))
+        Self::load_in(&directory.join("spotify-rs"))
+    }
+
+    pub fn load_in(root: &Path) -> Result<Self, String> {
+        Self::load_at(root.join("local-library.json"))
     }
 
     pub fn transient() -> Self {

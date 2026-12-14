@@ -10,7 +10,7 @@ use std::{
     fs,
     io::Write,
     net::IpAddr,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{Arc, mpsc},
     time::Duration,
 };
@@ -30,6 +30,9 @@ pub struct Source {
     pub status: String,
     pub busy: bool,
     pub connected: bool,
+    settings_file: Option<PathBuf>,
+    downloads_dir: Option<PathBuf>,
+    proxy: Option<Url>,
     connection: Option<Arc<Connection>>,
     replies: Option<mpsc::Receiver<Result<Reply, String>>>,
 }
@@ -46,6 +49,9 @@ impl Default for Source {
             status: String::new(),
             busy: false,
             connected: false,
+            settings_file: None,
+            downloads_dir: None,
+            proxy: None,
             connection: None,
             replies: None,
         }
@@ -89,6 +95,7 @@ enum Action {
 struct Connection {
     base: Url,
     auth: Auth,
+    proxy: Option<Url>,
 }
 
 enum Auth {
@@ -97,8 +104,61 @@ enum Auth {
 }
 
 impl Source {
+    /// A non-default profile can never fall back to the original global paths.
+    pub fn scope(&mut self, profile_root: Option<&Path>, legacy: bool) {
+        self.settings_file = if legacy {
+            settings_path()
+        } else {
+            profile_root.map(|root| root.join("music-source.json"))
+        };
+        self.downloads_dir = if legacy {
+            dirs::data_dir().map(|root| root.join("spotify-rs/downloads"))
+        } else {
+            profile_root.map(|root| root.join("downloads"))
+        };
+    }
+
+    pub fn set_https_proxy(&mut self, value: Option<&str>) {
+        let proxy = value
+            .and_then(|value| Url::parse(value).ok())
+            .filter(|url| {
+                url.scheme() == "https"
+                    && url.host_str().is_some()
+                    && url.username().is_empty()
+                    && url.password().is_none()
+                    && url.query().is_none()
+                    && url.fragment().is_none()
+                    && (url.path().is_empty() || url.path() == "/")
+            });
+        if self.proxy != proxy {
+            self.proxy = proxy;
+            if self.connected || self.busy {
+                self.disconnect();
+                self.status =
+                    "Proxy setting changed. Reconnect your music server to use it.".into();
+            }
+        }
+    }
+
+    pub fn downloads_bytes(&self) -> u64 {
+        self.downloads_dir
+            .as_ref()
+            .and_then(|dir| fs::read_dir(dir).ok())
+            .into_iter()
+            .flatten()
+            .flatten()
+            .take(10_000)
+            .filter_map(|entry| {
+                if !entry.file_type().ok()?.is_file() {
+                    return None;
+                }
+                Some(entry.metadata().ok()?.len())
+            })
+            .fold(0u64, u64::saturating_add)
+    }
+
     pub fn load_settings(&mut self) {
-        let Some(path) = settings_path() else {
+        let Some(path) = self.settings_file.as_ref() else {
             return;
         };
         if !fs::metadata(&path).is_ok_and(|m| m.is_file() && m.len() <= 16 * 1024) {
@@ -118,8 +178,10 @@ impl Source {
     }
 
     pub fn remember_settings(&self) -> std::io::Result<()> {
-        let path =
-            settings_path().ok_or_else(|| std::io::Error::other("No app settings directory"))?;
+        let path = self
+            .settings_file
+            .as_ref()
+            .ok_or_else(|| std::io::Error::other("No app settings directory"))?;
         let dir = path
             .parent()
             .ok_or_else(|| std::io::Error::other("No parent settings directory"))?;
@@ -175,7 +237,12 @@ impl Source {
         } else {
             Auth::Salted { user, secret }
         };
-        self.connection = Some(Arc::new(Connection { base, auth }));
+        let proxy = if base.scheme() == "https" {
+            self.proxy.clone()
+        } else {
+            None
+        };
+        self.connection = Some(Arc::new(Connection { base, auth, proxy }));
         self.dispatch(Action::Connect, "Checking your server…");
     }
 
@@ -201,8 +268,8 @@ impl Source {
             return;
         }
         let dir = if save {
-            match dirs::data_dir() {
-                Some(root) => Some(root.join("spotify-rs").join("downloads")),
+            match self.downloads_dir.clone() {
+                Some(root) => Some(root),
                 None => {
                     self.status = "Couldn’t locate your app data folder.".into();
                     return;
@@ -318,11 +385,17 @@ fn token(secret: &str, salt: &str) -> Result<String, String> {
 
 impl Connection {
     async fn execute(&self, action: Action) -> Result<Reply, String> {
-        let client = Client::builder()
+        let mut builder = Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .no_proxy()
             .connect_timeout(Duration::from_secs(8))
-            .timeout(Duration::from_secs(90))
+            .timeout(Duration::from_secs(90));
+        if let Some(proxy) = &self.proxy {
+            let proxy = reqwest::Proxy::https(proxy.as_str())
+                .map_err(|_| "The HTTPS proxy setting is invalid.".to_string())?;
+            builder = builder.proxy(proxy);
+        }
+        let client = builder
             .build()
             .map_err(|_| "Couldn’t initialize the HTTPS client.".to_string())?;
         match action {

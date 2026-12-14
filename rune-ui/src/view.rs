@@ -319,21 +319,19 @@ fn nav(key: &str, title: &str, page: Page, active: bool) -> El {
                     .opacity_motion(timed(0.18)),
             )
             .child(nav_icon(page, active))
-            .child(label(
-                title,
-                13.,
-                if active { 680. } else { 510. },
-                if active { ACCENT } else { PRIMARY },
-            ))
+            .child(
+                label(
+                    title,
+                    13.,
+                    if active { 680. } else { 510. },
+                    if active { ACCENT } else { PRIMARY },
+                )
+                .grow(1.)
+                .min_w(0.)
+                .truncate_fade(),
+            )
             .on_press(move |s: &mut State| s.navigate(page)),
     )
-}
-fn glyph(mark: &str, back: u32, size: f32) -> El {
-    el().size(size, size)
-        .radius(size * 0.19)
-        .fill(c(back))
-        .center()
-        .child(label(mark.to_owned(), size * 0.43, 740., PRIMARY))
 }
 fn logo() -> El {
     row()
@@ -344,18 +342,38 @@ fn logo() -> El {
 }
 
 pub fn render(s: &State, cx: &mut Cx<State>) -> El {
+    cx.zoom(s.preferences.zoom_factor());
+    if !s.preferences.animated_art {
+        cx.reduced_motion(true);
+    }
     let (width, height) = cx.window_size();
     let compact = width < 1000.;
-    let sidebar_width = if compact { 156. } else { 195. };
-    let content_width = width - sidebar_width - if compact { 32. } else { 48. };
+    let tiny = width < 660.;
+    let sidebar_width = if tiny {
+        116.
+    } else if compact {
+        156.
+    } else {
+        195.
+    };
+    let content_width = width - sidebar_width - if compact { 24. } else { 48. };
     let reduce_glass = cx.system_reduced_transparency();
     let info = s.transport_info();
-    let offline_page = matches!(s.page, Page::Local | Page::Sources | Page::Catalog);
+    let offline_page = matches!(
+        s.page,
+        Page::Search | Page::Local | Page::Sources | Page::Catalog | Page::Profile | Page::Settings
+    );
     if s.account.is_none() && !offline_page {
         return overlays(
             s,
             &info,
-            login(s, width, height),
+            col()
+                .w_full()
+                .h_full()
+                .padding(12.)
+                .gap(8.)
+                .child(top_bar(s, tiny))
+                .child(login(s, width, height).grow(1.).min_h(0.)),
             width,
             height,
             0.,
@@ -366,12 +384,10 @@ pub fn render(s: &State, cx: &mut Cx<State>) -> El {
         .grow(1.)
         .min_w(0.)
         .h_full()
-        .gap(17.)
-        .padding(if compact { 16. } else { 24. })
-        .fill(c(BG));
-    if s.page == Page::Search {
-        main = main.child(searchbar(s));
-    }
+        .gap(if compact { 10. } else { 14. })
+        .padding(if compact { 12. } else { 24. })
+        .fill(c(BG))
+        .child(top_bar(s, tiny));
     main = main.child(
         col()
             .key(format!(
@@ -422,7 +438,7 @@ pub fn render(s: &State, cx: &mut Cx<State>) -> El {
         .w_full()
         .h_full()
         .fill(c(BG))
-        .child(sidebar(s, compact))
+        .child(sidebar(s, sidebar_width, tiny))
         .child(main);
     overlays(s, &info, page, width, height, sidebar_width, reduce_glass)
 }
@@ -588,34 +604,78 @@ fn login(s: &State, width: f32, height: f32) -> El {
         .child(composition.child(panel))
 }
 
-fn searchbar(s: &State) -> El {
-    row()
+fn top_bar(s: &State, tiny: bool) -> El {
+    let language = s.preferences.language;
+    let t = |en, es| language.tr(en, es);
+    let mut bar = row()
+        .key("top-bar")
         .w_full()
-        .gap(9.)
+        .gap(if tiny { 5. } else { 8. })
         .center_y()
         .child(
-            text_input(&s.query, TextStyle::new(14., 500.))
+            text_input(&s.query, TextStyle::new(13., 520.))
                 .key("query")
-                .label("Search Spotify")
-                .placeholder("Search songs, albums, and artists", c(MUTED))
-                .py(10.)
+                .label(t("Search your music", "Buscar música"))
+                .placeholder(
+                    t(
+                        "Search songs, artists, albums…",
+                        "Buscar canciones, artistas, álbumes…",
+                    ),
+                    c(MUTED),
+                )
                 .single_line()
-                .h(40.)
+                .h(37.)
                 .border(1., c(LINE))
                 .focus_ring(2., 1., c(ACCENT))
                 .grow(1.)
-                .min_w(100.)
-                .px(13.)
-                .radius(10.)
+                .min_w(56.)
+                .px(10.)
+                .py(8.)
+                .radius(9.)
                 .fill(c(CARD))
                 .color(c(PRIMARY))
                 .on_edit(|s: &mut State| &mut s.query)
                 .on_submit(|s: &mut State, _| s.search()),
         )
-        .child(button("search-submit", "Search", true, State::search))
+        .child(
+            button(
+                "search-submit",
+                t("Search", "Buscar"),
+                s.page == Page::Search,
+                State::search,
+            )
+            .help("Ctrl/⌘ + K"),
+        )
+        .child(
+            button(
+                "top-profile",
+                t("Profile", "Perfil"),
+                s.page == Page::Profile,
+                |s| s.navigate(Page::Profile),
+            )
+            .help(format!(
+                "{}: {}",
+                t("Active profile", "Perfil activo"),
+                s.profiles.active().name
+            )),
+        )
+        .child(button(
+            "top-settings",
+            t("Settings", "Ajustes"),
+            s.page == Page::Settings,
+            |s| s.navigate(Page::Settings),
+        ));
+    if !tiny && s.profiles.entries().len() > 1 {
+        bar = bar.child(
+            artwork(30., ink(&s.profiles.active().name)).label(s.profiles.active().name.clone()),
+        );
+    }
+    bar
 }
 
-fn sidebar(s: &State, compact: bool) -> El {
+fn sidebar(s: &State, width: f32, tiny: bool) -> El {
+    let language = s.preferences.language;
+    let t = |en, es| language.tr(en, es);
     let mut links = col().w_full().gap(4.);
     for (i, p) in s.playlists.iter().enumerate() {
         let playlist = p.clone();
@@ -648,9 +708,9 @@ fn sidebar(s: &State, compact: bool) -> El {
         );
     }
     let mut base = col()
-        .w(if compact { 156. } else { 195. })
+        .w(width)
         .h_full()
-        .padding(15.)
+        .padding(if tiny { 8. } else { 15. })
         .gap(6.)
         .fill(c(SIDE))
         .border_sides([0., 1., 0., 0.], c(LINE))
@@ -658,57 +718,98 @@ fn sidebar(s: &State, compact: bool) -> El {
         .child(el().h(14.));
     if s.account.is_none() {
         return base
-            .child(nav("back-login", "Back to sign in", Page::Home, false))
+            .child(nav(
+                "back-login",
+                t("Sign in", "Iniciar sesión"),
+                Page::Home,
+                false,
+            ))
+            .child(nav(
+                "search",
+                t("Search", "Buscar"),
+                Page::Search,
+                s.page == Page::Search,
+            ))
             .child(nav(
                 "local",
-                "Local audio",
+                if tiny {
+                    t("Files", "Archivos")
+                } else {
+                    t("Local audio", "Audio local")
+                },
                 Page::Local,
                 s.page == Page::Local,
             ))
             .child(nav(
                 "sources",
-                "Music sources",
+                if tiny {
+                    t("Sources", "Fuentes")
+                } else {
+                    t("Music sources", "Fuentes")
+                },
                 Page::Sources,
                 s.page == Page::Sources,
             ))
             .child(nav(
                 "catalog",
-                "Catalog",
+                t("Catalog", "Catálogo"),
                 Page::Catalog,
                 s.page == Page::Catalog,
             ))
             .child(keys_trigger("sidebar-keys"));
     }
     base = base
-        .child(nav("home", "Home", Page::Home, s.page == Page::Home))
+        .child(nav(
+            "home",
+            t("Home", "Inicio"),
+            Page::Home,
+            s.page == Page::Home,
+        ))
         .child(nav(
             "search",
-            "Search",
+            t("Search", "Buscar"),
             Page::Search,
             s.page == Page::Search,
         ))
         .child(nav(
             "liked",
-            "Liked Songs",
+            if tiny {
+                t("Liked", "Me gusta")
+            } else {
+                t("Liked Songs", "Me gusta")
+            },
             Page::Liked,
             s.page == Page::Liked,
         ))
-        .child(nav("queue", "Queue", Page::Queue, s.page == Page::Queue))
+        .child(nav(
+            "queue",
+            t("Queue", "Cola"),
+            Page::Queue,
+            s.page == Page::Queue,
+        ))
         .child(nav(
             "local",
-            "Local audio",
+            if tiny {
+                t("Files", "Archivos")
+            } else {
+                t("Local audio", "Audio local")
+            },
             Page::Local,
             s.page == Page::Local,
         ))
         .child(nav(
             "sources",
-            "Music sources",
+            if tiny {
+                t("Sources", "Fuentes")
+            } else {
+                t("Music sources", "Fuentes")
+            },
             Page::Sources,
             s.page == Page::Sources,
         ))
         .child(nav(
             "catalog",
-            "Catalog",
+            t("Catalog", "Catálogo"),
             Page::Catalog,
             s.page == Page::Catalog,
         ))
@@ -718,9 +819,9 @@ fn sidebar(s: &State, compact: bool) -> El {
                 .w_full()
                 .center_y()
                 .justify_between()
-                .child(label("YOUR PLAYLISTS", 10., 690., MUTED))
+                .child(label(t("YOUR PLAYLISTS", "TUS LISTAS"), 10., 690., MUTED))
                 .child(
-                    label("Reload", 11., 600., ACCENT)
+                    label(t("Reload", "Recargar"), 11., 600., ACCENT)
                         .key("reload")
                         .role("button")
                         .focusable(true)
@@ -735,9 +836,8 @@ fn sidebar(s: &State, compact: bool) -> El {
                 .scroll(ScrollSpec::default())
                 .child(links),
         )
-        .child(label(s.account.clone().unwrap_or_default(), 12., 650., PRIMARY).truncate_fade())
-        .child(keys_trigger("sidebar-keys"))
-        .child(button("logout", "Sign out", false, |s| s.send(Cmd::Logout)));
+        .child(label(&s.profiles.active().name, 12., 650., PRIMARY).truncate_fade())
+        .child(keys_trigger("sidebar-keys"));
     base
 }
 
@@ -764,7 +864,9 @@ fn content(s: &State, compact: bool, width: f32, height: f32) -> El {
     }
     match s.page {
         Page::Home => section.child(home(s, compact, width, height)),
-        Page::Search => section.child(search_results(s, compact)),
+        Page::Search => section.child(crate::search_view::render(s, compact)),
+        Page::Profile => section.child(crate::profile_view::render(s, compact)),
+        Page::Settings => section.child(crate::settings_view::render(s)),
         Page::Playlist => section.child(playlist(s, compact)),
         Page::Local => section.child(local_view(s)),
         Page::Sources => section.child(sources_view(s, compact)),
@@ -930,10 +1032,44 @@ fn home(s: &State, compact: bool, width: f32, height: f32) -> El {
             )),
     );
     // Use fewer, larger covers at narrow widths, without shrinking text.
+    if s.preferences.library_display == crate::preferences::LibraryDisplay::List {
+        for (i, playlist) in s.playlists.iter().enumerate() {
+            let open = playlist.clone();
+            base = base.child(feedback(
+                row()
+                    .key(format!("shelf-playlist-{i}"))
+                    .role("button")
+                    .label(playlist.name.clone())
+                    .focusable(true)
+                    .w_full()
+                    .center_y()
+                    .gap(9.)
+                    .padding(8.)
+                    .radius(8.)
+                    .fill(c(SIDE))
+                    .hover(c(HOVER))
+                    .child(artwork(39., ink(&playlist.name)))
+                    .child(
+                        label(&playlist.name, 14., 660., PRIMARY)
+                            .grow(1.)
+                            .min_w(0.)
+                            .truncate_fade(),
+                    )
+                    .child(label(
+                        format!("{} tracks", playlist.track_count),
+                        11.,
+                        540.,
+                        MUTED,
+                    ))
+                    .on_press(move |s: &mut State| s.select_playlist(open.clone())),
+            ));
+        }
+        return base;
+    }
     let columns = if compact { 2 } else { 4 };
     let tile = (width - 10. * (columns as f32 - 1.)) / columns as f32;
     let size_limit = if compact {
-        (height - 404.).clamp(108., 178.)
+        (height - 440.).clamp(90., 178.)
     } else {
         226.
     };
@@ -1010,82 +1146,6 @@ fn playlist(s: &State, compact: bool) -> El {
         .child(pagination(s, s.tracks.len(), s.tracks_total))
 }
 
-fn search_results(s: &State, compact: bool) -> El {
-    let mut base = col()
-        .w_full()
-        .gap(11.)
-        .child(heading("Search", "Find tracks, albums, and artists."));
-    if s.pending {
-        return base.child(label("Searching Spotify…", 13., 520., MUTED));
-    }
-    if !s.searched {
-        return base.child(label(
-            "Try an artist name or a song title above.",
-            13.,
-            500.,
-            MUTED,
-        ));
-    }
-    if s.results.tracks.is_empty() && s.results.albums.is_empty() && s.results.artists.is_empty() {
-        return base.child(label("No matching results.", 13., 500., MUTED));
-    }
-    if !s.results.tracks.is_empty() {
-        base = base
-            .child(label("Tracks", 19., 690., PRIMARY))
-            .child(track_list(s, &s.results.tracks, compact));
-    }
-    for (section, items) in [
-        (
-            "Albums",
-            s.results
-                .albums
-                .iter()
-                .map(|a| (&a.name, a.artists.as_str(), &a.uri))
-                .collect::<Vec<_>>(),
-        ),
-        (
-            "Artists",
-            s.results
-                .artists
-                .iter()
-                .map(|a| (&a.name, "Artist", &a.uri))
-                .collect::<Vec<_>>(),
-        ),
-    ] {
-        if items.is_empty() {
-            continue;
-        }
-        base = base.child(label(section, 19., 690., PRIMARY));
-        for (i, (name, subtitle, uri)) in items.into_iter().enumerate() {
-            let uri = uri.clone();
-            base = base.child(
-                row()
-                    .w_full()
-                    .padding(9.)
-                    .gap(10.)
-                    .center_y()
-                    .radius(9.)
-                    .fill(c(ROW))
-                    .child(glyph(&initial(name), 0x584137, 32.))
-                    .child(
-                        col()
-                            .grow(1.)
-                            .min_w(0.)
-                            .gap(2.)
-                            .child(label(name.clone(), 13., 650., PRIMARY).truncate_fade())
-                            .child(label(subtitle, 11., 500., MUTED).truncate_fade()),
-                    )
-                    .child(button(
-                        format!("{section}-{i}"),
-                        if s.premium { "Play" } else { "Open on web" },
-                        false,
-                        move |s| s.play_context(uri.clone()),
-                    )),
-            );
-        }
-    }
-    base
-}
 fn track_list(s: &State, tracks: &[TrackView], compact: bool) -> El {
     let mut list = col().w_full().gap(5.);
     if tracks.is_empty() {
@@ -1671,6 +1731,7 @@ fn shortcuts_sheet(s: &State, solid: bool) -> El {
         ("Shuffle", format!("{cmd} + Shift + S")),
         ("Cycle repeat", format!("{cmd} + Shift + R")),
         ("Expand or collapse Orbit", format!("{cmd} + Shift + P")),
+        ("Focus global search", format!("{cmd} + K")),
         ("Show or hide shortcuts", format!("{cmd} + Shift + K")),
     ] {
         panel = panel.child(
