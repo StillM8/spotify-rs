@@ -386,6 +386,7 @@ pub fn recording_link_key(r: &Recording) -> String {
 
 impl State {
     pub fn choose_catalog(&mut self, id: String) {
+        self.row_menu = None;
         if let Some(path) = self.discovery.linked_path(&id) {
             self.local_covers.request(path);
         }

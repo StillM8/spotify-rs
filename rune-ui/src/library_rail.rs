@@ -738,6 +738,7 @@ fn entry_row(entry: &Entry, s: &State, compact: bool, t: Language) -> El {
         });
     let action_key = key.clone();
     let expanded = s.library_rail.menu.as_deref() == Some(&key);
+    let touch_key = key.clone();
     let base = row()
         .w_full()
         .center_y()
@@ -749,6 +750,7 @@ fn entry_row(entry: &Entry, s: &State, compact: bool, t: Language) -> El {
         .hover(c(HOVER))
         .hover_group()
         .on_secondary_press(move |s: &mut State, _, _| s.library_rail.toggle_menu(&context_key))
+        .on_long_press(move |s: &mut State, _, _| s.library_rail.menu = Some(touch_key.clone()))
         .child(art_button)
         .child(meta)
         .child(control(

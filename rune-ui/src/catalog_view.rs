@@ -1,4 +1,3 @@
-use crate::view::local_sleeve;
 use crate::{
     catalog::{Match, Recording},
     discovery::{CatalogTab as Tab, recording_link_key},
@@ -9,6 +8,7 @@ use crate::{
         feedback, ink, kicker, label,
     },
 };
+use crate::{row_actions as actions, view::local_sleeve};
 use rune::{El, TextEdit, TextStyle, col, el, row, text_input};
 use std::collections::BTreeMap;
 
@@ -369,6 +369,44 @@ fn discography(s: &State, artist: &str) -> El {
     panel
 }
 
+fn recording_actions(r: &Recording, linked: bool) -> Vec<El> {
+    let id = r.id.clone();
+    let share = id.clone();
+    let name = r.title.clone();
+    let mut items = vec![actions::item(
+        "catalog-menu-details",
+        "Recording details",
+        "details",
+        true,
+        move |s| s.choose_catalog(id.clone()),
+    )];
+    if linked {
+        let id = r.id.clone();
+        items.push(actions::item(
+            "catalog-menu-play",
+            "Play linked file",
+            "play",
+            true,
+            move |s| s.play_catalog_link(&id),
+        ));
+    }
+    items.push(actions::item(
+        "catalog-menu-server",
+        "Find on my server",
+        "details",
+        true,
+        move |s| s.find_catalog_on_server(&name),
+    ));
+    items.push(actions::item(
+        "catalog-menu-share",
+        "Add to share list",
+        "add",
+        true,
+        move |s| s.discovery.add_share(&share),
+    ));
+    items
+}
+
 fn album_tracklist(s: &State) -> El {
     let mut entries = s.discovery.entries();
     if let Some(first) = entries.first()
@@ -381,30 +419,51 @@ fn album_tracklist(s: &State) -> El {
     let mut list = col().w_full().gap(4.).child(kicker("TRACKLIST", MUTED));
     for r in entries.iter().take(48) {
         let id = r.id.clone();
+        let details = id.clone();
+        let local = id.clone();
+        let linked = s.discovery.linked_path(&id).is_some();
         let number = r.track_position.map_or("·".into(), |n| n.to_string());
-        list = list.child(feedback(
-            row()
-                .key(format!("catalog-record-{id}"))
-                .role("button")
-                .label(format!("{} by {}", r.title, r.artist))
-                .focusable(true)
-                .w_full()
-                .center_y()
-                .gap(10.)
-                .padding(9.)
-                .radius(8.)
-                .fill(c(SIDE))
-                .hover(c(HOVER))
-                .child(label(number, 11., 600., MUTED).w(25.))
-                .child(
-                    col()
-                        .grow(1.)
-                        .min_w(0.)
-                        .child(label(&r.title, 14., 680., PRIMARY).truncate_fade())
-                        .child(label(&r.artist, 11., 520., MUTED).truncate_fade()),
+        let base = row()
+            .key(format!("catalog-album-row-{id}"))
+            .w_full()
+            .center_y()
+            .gap(8.)
+            .padding(6.)
+            .radius(8.)
+            .fill(c(SIDE))
+            .hover(c(HOVER))
+            .child(label(number, 11., 600., MUTED).w(23.))
+            .child(
+                col()
+                    .key(format!("catalog-record-{id}"))
+                    .role("button")
+                    .label(format!("Details for {} by {}", r.title, r.artist))
+                    .focusable(true)
+                    .grow(1.)
+                    .min_w(0.)
+                    .child(label(&r.title, 14., 680., PRIMARY).truncate_fade())
+                    .child(label(&r.artist, 11., 520., MUTED).truncate_fade())
+                    .on_press(move |s: &mut State| s.choose_catalog(details.clone())),
+            )
+            .child(if linked {
+                actions::icon(
+                    format!("catalog-play-{id}"),
+                    format!("Play linked file: {}", r.title),
+                    "play",
+                    true,
+                    false,
+                    move |s| s.play_catalog_link(&local),
                 )
-                .child(label("Details", 11., 560., ACCENT))
-                .on_press(move |s: &mut State| s.choose_catalog(id.clone())),
+            } else {
+                el()
+            });
+        list = list.child(actions::attach(
+            s,
+            format!("catalog-{id}"),
+            format!("catalog-actions-{id}"),
+            &r.title,
+            base,
+            recording_actions(r, linked),
         ));
     }
     if entries.len() > 48 {
@@ -429,14 +488,15 @@ fn recordings(s: &State, compact: bool) -> El {
         )
         .wrap();
     }
-    let columns = if compact { 2 } else { 3 };
+    let columns = if compact { 1 } else { 3 };
     let mut shelf = col().w_full().gap(8.);
     for chunk in entries.iter().take(48).collect::<Vec<_>>().chunks(columns) {
         let mut group = row().w_full().gap(8.);
         for r in chunk {
             let id = r.id.clone();
             let linked = s.discovery.linked_path(&id).is_some();
-            group = group.child(feedback(
+            let details = id.clone();
+            let base = feedback(
                 row()
                     .key(format!("catalog-record-{id}"))
                     .role("button")
@@ -472,8 +532,16 @@ fn recordings(s: &State, compact: bool) -> El {
                                 .truncate_fade(),
                             ),
                     )
-                    .on_press(move |s: &mut State| s.choose_catalog(id.clone())),
-            ));
+                    .on_press(move |s: &mut State| s.choose_catalog(details.clone())),
+            );
+            group = group.child(col().grow(1.).min_w(0.).child(actions::attach(
+                s,
+                format!("catalog-{id}"),
+                format!("catalog-actions-{id}"),
+                &r.title,
+                base,
+                recording_actions(r, linked),
+            )));
         }
         for _ in chunk.len()..columns {
             group = group.child(el().grow(1.).min_w(0.));

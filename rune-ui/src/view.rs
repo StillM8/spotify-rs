@@ -1,5 +1,6 @@
 use crate::backend::Cmd;
 use crate::model::{PlaylistView, TrackView};
+use crate::row_actions as actions;
 use crate::state::{Page, State};
 use crate::transport::{Action as Playback, TransportInfo};
 use rune::{
@@ -106,7 +107,7 @@ pub(crate) fn artwork(size: f32, palette: usize) -> El {
     let palette = palette % PALETTES.len();
     let (ground, wash, accent) = PALETTES[palette];
     let mut art = Shape::new();
-    let segments = if size < 48. { 24 } else { 60 };
+    let segments = if size <= 48. { 24 } else { 60 };
     let path = |f: &dyn Fn(f32) -> [f32; 2]| {
         (0..=segments)
             .map(|i| {
@@ -115,8 +116,8 @@ pub(crate) fn artwork(size: f32, palette: usize) -> El {
             })
             .collect::<Vec<_>>()
     };
-    for band in 0..if size < 48. { 7 } else { 25 } {
-        let k = band as f32 / if size < 48. { 7. } else { 25. };
+    for band in 0..if size <= 48. { 7 } else { 25 } {
+        let k = band as f32 / if size <= 48. { 7. } else { 25. };
         let points = path(&|u| {
             let t = u * TAU;
             match palette {
@@ -748,24 +749,74 @@ fn playlist(s: &State, compact: bool) -> El {
         return heading("Playlist", "Choose one from the sidebar.");
     };
     let uri = p.uri.clone();
+    let play = move |s: &mut State| s.play_context(uri.clone());
+    let palette = ink(&p.name);
+    let (ground, wash, accent) = PALETTES[palette];
+    let size = if compact { 76. } else { 108. };
+    let glyph = if s.premium { "play" } else { "open" };
+    let verb = if s.premium {
+        "Play playlist"
+    } else {
+        "Open playlist in Spotify Web Player"
+    };
+    let header = row()
+        .key("playlist-hero")
+        .w_full()
+        .center_y()
+        .gap(if compact { 10. } else { 18. })
+        .padding(if compact { 10. } else { 18. })
+        .radius(16.)
+        .fill(c(ground))
+        .linear_gradient(2.22, [(0., c(wash)), (0.63, c(ground)), (1., c(0x241915))])
+        .border(1., c(accent).alpha(0.28))
+        .child(actions::sleeve(
+            artwork(size, palette),
+            size,
+            "playlist-open",
+            format!("{verb}: {}", p.name),
+            glyph,
+            true,
+            true,
+            play.clone(),
+        ))
+        .child(
+            col()
+                .grow(1.)
+                .min_w(0.)
+                .gap(5.)
+                .child(kicker("PLAYLIST", 0xf8e4d8))
+                .child(display(&p.name, if compact { 25. } else { 35. }).max_lines(2))
+                .child(
+                    label(
+                        format!("{} · {} tracks", p.owner, s.tracks_total),
+                        12.,
+                        570.,
+                        0xf2dacc,
+                    )
+                    .truncate_fade(),
+                ),
+        );
+    let mut items = vec![actions::item("playlist-menu-play", verb, glyph, true, play)];
+    if s.premium {
+        let uri = p.uri.clone();
+        items.push(actions::item(
+            "playlist-menu-web",
+            "Open playlist in Spotify Web Player",
+            "open",
+            true,
+            move |s| s.open(uri.clone()),
+        ));
+    }
     col()
         .w_full()
         .gap(12.)
-        .child(hero(
-            "PLAYLIST",
+        .child(actions::attach(
+            s,
+            format!("playlist-{}", p.id),
+            "playlist-actions".into(),
             &p.name,
-            &format!("{}  ·  {} tracks", p.owner, s.tracks_total),
-            &initial(&p.name),
-            button(
-                "playlist-open",
-                if s.premium {
-                    "Play playlist"
-                } else {
-                    "Open on web"
-                },
-                true,
-                move |s| s.play_context(uri.clone()),
-            ),
+            header,
+            items,
         ))
         .child(track_list(s, &s.tracks, compact))
         .child(pagination(s, s.tracks.len(), s.tracks_total))
@@ -785,14 +836,17 @@ fn track_list(s: &State, tracks: &[TrackView], compact: bool) -> El {
             MUTED,
         ));
     }
+    let verb = if s.premium { "Play" } else { "Open in Spotify" };
+    let glyph = if s.premium { "play" } else { "open" };
     list = list.child(
         row()
-            .h(28.)
+            .h(25.)
             .w_full()
-            .px(11.)
-            .gap(8.)
+            .px(8.)
+            .gap(7.)
             .center_y()
-            .child(label("#", 10., 700., MUTED).w(23.))
+            .child(label("#", 10., 700., MUTED).w(20.))
+            .child(el().w(44.))
             .child(label("TITLE", 10., 730., MUTED).grow(1.).min_w(0.))
             .child(if compact {
                 el()
@@ -800,46 +854,74 @@ fn track_list(s: &State, tracks: &[TrackView], compact: bool) -> El {
                 label("ALBUM", 10., 730., MUTED).w(145.)
             })
             .child(label("TIME", 10., 730., MUTED).w(38.))
-            .child(el().w(if s.premium { 52. } else { 110. })),
+            .child(el().w(42.)),
     );
     for (i, t) in tracks.iter().enumerate() {
-        list = list.child(
-            row()
-                .key(format!("track-{i}"))
-                .w_full()
-                .h(49.)
-                .px(10.)
-                .gap(8.)
-                .center_y()
-                .radius(8.)
-                .fill(c(if i % 2 == 0 { ROW } else { 0x171b23 }))
-                .hover(c(HOVER))
-                .hover_motion(timed(0.14), timed(0.15))
-                .child(label(format!("{:02}", i + 1), 11., 520., MUTED).w(23.))
-                .child(
-                    col()
-                        .grow(1.)
-                        .min_w(0.)
-                        .gap(2.)
-                        .child(label(t.name.clone(), 13., 650., PRIMARY).truncate_fade())
-                        .child(label(t.artists.clone(), 11., 500., MUTED).truncate_fade()),
-                )
-                .child(if compact {
-                    el()
-                } else {
-                    label(t.album.clone(), 11., 490., MUTED)
-                        .w(145.)
-                        .truncate_fade()
-                })
-                .child(label(duration(t.duration_ms), 11., 520., MUTED).w(38.))
-                .child(button(
-                    format!("open-track-{i}"),
-                    if s.premium { "Play" } else { "Open on web" },
-                    false,
-                    move |s| s.play_selection(i),
-                )),
-        );
+        let id = format!("spotify-{:?}-{i}-{}", s.page, t.uri);
+        let play_title = format!("{verb}: {}", t.name);
+        let base = row()
+            .key(format!("track-{i}"))
+            .w_full()
+            .h(56.)
+            .px(8.)
+            .gap(7.)
+            .center_y()
+            .radius(10.)
+            .fill(c(if i % 2 == 0 { ROW } else { BG }))
+            .hover(c(HOVER))
+            .hover_motion(timed(0.14), timed(0.15))
+            .child(label(format!("{:02}", i + 1), 11., 520., MUTED).w(20.))
+            .child(actions::sleeve(
+                artwork(44., ink(&t.album)),
+                44.,
+                format!("open-track-{i}"),
+                play_title.clone(),
+                glyph,
+                true,
+                false,
+                move |s| s.play_selection(i),
+            ))
+            .child(
+                col()
+                    .grow(1.)
+                    .min_w(0.)
+                    .gap(2.)
+                    .child(label(&t.name, 13., 650., PRIMARY).truncate_fade())
+                    .child(label(&t.artists, 11., 500., MUTED).truncate_fade()),
+            )
+            .child(if compact {
+                el()
+            } else {
+                label(&t.album, 11., 490., MUTED).w(145.).truncate_fade()
+            })
+            .child(label(duration(t.duration_ms), 11., 520., MUTED).w(38.));
+        let mut items = vec![actions::item(
+            format!("track-menu-play-{i}"),
+            play_title,
+            glyph,
+            true,
+            move |s| s.play_selection(i),
+        )];
+        if s.premium {
+            let uri = t.uri.clone();
+            items.push(actions::item(
+                format!("track-menu-open-{i}"),
+                "Open in Spotify Web Player",
+                "open",
+                true,
+                move |s| s.open(uri.clone()),
+            ));
+        }
+        list = list.child(actions::attach(
+            s,
+            id,
+            format!("track-actions-{i}"),
+            &t.name,
+            base,
+            items,
+        ));
     }
+
     list
 }
 fn pagination(s: &State, shown: usize, total: u32) -> El {
@@ -1286,8 +1368,30 @@ fn orbit_button(
     )
 }
 
-fn orbit_icon(icon: &str, color: u32) -> El {
+pub(crate) fn orbit_icon(icon: &str, color: u32) -> El {
     let paths: &[&[[f32; 2]]] = match icon {
+        "download" => &[
+            &[[9., 2.5], [9., 11.]],
+            &[[5.8, 8.3], [9., 11.5], [12.2, 8.3]],
+            &[[3., 12.5], [3., 15.5], [15., 15.5], [15., 12.5]],
+        ],
+        "more" => &[
+            &[[4.5, 9.], [5.1, 9.]],
+            &[[8.7, 9.], [9.3, 9.]],
+            &[[12.9, 9.], [13.5, 9.]],
+        ],
+        "open" => &[&[[7., 4.], [14., 4.], [14., 11.]], &[[14., 4.], [5., 13.]]],
+        "details" => &[
+            &[[9., 4.5], [9., 5.]],
+            &[[9., 8.], [9., 14.]],
+            &[[7., 14.], [11., 14.]],
+        ],
+        "add" => &[&[[9., 4.], [9., 14.]], &[[4., 9.], [14., 9.]]],
+        "bars" => &[
+            &[[4., 10.], [4., 14.]],
+            &[[9., 5.], [9., 14.]],
+            &[[14., 8.], [14., 14.]],
+        ],
         "play" => &[&[[6., 4.], [14., 9.], [6., 14.], [6., 4.]]],
         "pause" => &[&[[6., 4.], [6., 14.]], &[[12., 4.], [12., 14.]]],
         "previous" => &[
@@ -1662,24 +1766,70 @@ fn local_view(s: &State) -> El {
             .wrap(),
         );
     }
+    let can_pause = audio.error.is_none()
+        && audio.duration.is_some_and(|d| audio.position < d)
+        && !audio.loading;
+    let transport = s.transport_info();
     for (i, entry) in s.library.entries().iter().enumerate() {
-        let play_path = entry.path.clone();
-        let remove_path = entry.path.clone();
-        page = page.child(
-            row()
-                .w_full()
-                .gap(6.)
-                .padding(9.)
-                .radius(8.)
-                .fill(c(ROW))
-                .center_y()
-                .child(
-                    col()
-                        .grow(1.)
-                        .min_w(0.)
-                        .gap(2.)
-                        .child(label(entry.name(), 13., 680., PRIMARY).truncate_fade())
-                        .child(label(
+        let path = entry.path.clone();
+        let label_name = entry.name();
+        let id = format!("local-{}", path.to_string_lossy());
+        let current = can_pause
+            && s.server_track_label.is_none()
+            && transport.source == "local"
+            && audio.path.as_ref() == Some(&path)
+            && transport.can_seek;
+        let playing = current && transport.playing;
+        let verb = if playing {
+            "Pause"
+        } else if current {
+            "Resume"
+        } else {
+            "Play"
+        };
+        let icon = if playing { "pause" } else { "play" };
+        let selected = path.clone();
+        let play = move |s: &mut State| {
+            if current {
+                s.apply_transport(Playback::Toggle);
+            } else {
+                s.play_local(selected.clone());
+            }
+        };
+        let base = row()
+            .key(format!("local-row-{i}"))
+            .w_full()
+            .gap(9.)
+            .padding(7.)
+            .radius(10.)
+            .fill(c(if current { HOVER } else { ROW }))
+            .center_y()
+            .child(actions::sleeve(
+                local_sleeve(s, &path, 46., ink(&label_name)),
+                46.,
+                format!("library-play-{i}"),
+                format!("{verb}: {label_name}"),
+                icon,
+                true,
+                current,
+                play.clone(),
+            ))
+            .child(
+                col()
+                    .grow(1.)
+                    .min_w(0.)
+                    .gap(3.)
+                    .child(
+                        label(
+                            &label_name,
+                            13.,
+                            680.,
+                            if current { ACCENT } else { PRIMARY },
+                        )
+                        .truncate_fade(),
+                    )
+                    .child(
+                        label(
                             format!(
                                 "{} · {:.2} MB",
                                 entry.format(),
@@ -1688,22 +1838,30 @@ fn local_view(s: &State) -> El {
                             11.,
                             520.,
                             MUTED,
-                        )),
-                )
-                .child(button(
-                    format!("library-play-{i}"),
-                    "Play",
-                    true,
-                    move |s| s.play_local(play_path.clone()),
-                ))
-                .child(button(
+                        )
+                        .truncate_fade(),
+                    ),
+            );
+        let remove = path.clone();
+        page = page.child(actions::attach(
+            s,
+            id,
+            format!("local-actions-{i}"),
+            &label_name,
+            base,
+            vec![
+                actions::item(format!("local-menu-play-{i}"), verb, icon, true, play),
+                actions::item(
                     format!("library-remove-{i}"),
-                    "Remove from list",
-                    false,
-                    move |s| s.remove_local(&remove_path),
-                )),
-        );
+                    "Remove from library (keep file)",
+                    "close",
+                    true,
+                    move |s| s.remove_local(&remove),
+                ),
+            ],
+        ));
     }
+
     page
 }
 
@@ -1873,47 +2031,171 @@ fn sources_view(s: &State, compact: bool) -> El {
                 .key("source-status"),
         );
     }
-    for (i, track) in source.tracks.iter().enumerate() {
-        let play = track.clone();
-        let save = track.clone();
+    let info = s.transport_info();
+    let audio = s.local_audio.snapshot();
+    let from_server = info.source == "local" && s.server_track_label.is_some();
+    let audible = from_server
+        && (info.playing || (info.can_seek && info.position_ms < info.duration_ms))
+        && audio.error.is_none();
+    if audible {
         page = page.child(
             row()
+                .key("source-now-playing")
                 .w_full()
-                .gap(6.)
-                .padding(9.)
-                .radius(8.)
-                .fill(c(ROW))
                 .center_y()
+                .gap(9.)
+                .padding(9.)
+                .radius(10.)
+                .fill(c(0x322620))
+                .border(1., c(ACCENT).alpha(0.18))
+                .child(orbit_icon(
+                    if info.playing { "bars" } else { "pause" },
+                    ACCENT,
+                ))
                 .child(
                     col()
                         .grow(1.)
                         .min_w(0.)
                         .gap(2.)
-                        .child(label(track.title.clone(), 13., 680., PRIMARY).truncate_fade())
+                        .child(kicker(
+                            if info.playing {
+                                "PLAYING FROM YOUR SERVER"
+                            } else {
+                                "PAUSED · YOUR SERVER"
+                            },
+                            ACCENT,
+                        ))
                         .child(
                             label(
-                                format!(
-                                    "{}  ·  {}",
-                                    track.artist,
-                                    track.suffix.to_ascii_uppercase()
-                                ),
-                                11.,
-                                510.,
-                                MUTED,
+                                format!("{} · {}", info.title, info.subtitle),
+                                12.,
+                                650.,
+                                PRIMARY,
                             )
                             .truncate_fade(),
                         ),
                 )
-                .child(button(format!("source-play-{i}"), "Play", true, move |s| {
-                    s.source.request(play.clone(), false)
-                }))
-                .child(button(
-                    format!("source-save-{i}"),
-                    "Download",
-                    false,
-                    move |s| s.source.request(save.clone(), true),
-                )),
+                .child(label(duration(info.position_ms), 11., 650., MUTED)),
         );
+    }
+    if !source.tracks.is_empty() {
+        page = page.child(kicker("SERVER RESULTS", MUTED));
+    }
+    for (i, track) in source.tracks.iter().enumerate() {
+        let id = format!("server-{}", track.id());
+        let current = from_server
+            && source.current_track.as_deref() == Some(track.id())
+            && (audible || audio.loading);
+        let playing = current && info.playing;
+        let symbol = if playing { "pause" } else { "play" };
+        let verb = if playing {
+            "Pause"
+        } else if current {
+            "Resume"
+        } else {
+            "Play"
+        };
+        let enabled = (current && !audio.loading) || (!current && !source.busy);
+        let downloading = source.connected && !source.busy;
+        let target = track.clone();
+        let download = track.clone();
+        let play = move |s: &mut State| {
+            if current {
+                s.apply_transport(Playback::Toggle);
+            } else {
+                s.source.request(target.clone(), false);
+            }
+        };
+        let save = move |s: &mut State| s.source.request(download.clone(), true);
+        let base = row()
+            .key(format!("source-row-{i}"))
+            .w_full()
+            .gap(8.)
+            .padding(7.)
+            .radius(11.)
+            .fill(c(if current { 0x31241e } else { ROW }))
+            .border(
+                1.,
+                c(if current { ACCENT } else { LINE }).alpha(if current { 0.36 } else { 0.42 }),
+            )
+            .hover(c(HOVER))
+            .center_y()
+            .child(actions::sleeve(
+                artwork(48., ink(track.id())),
+                48.,
+                format!("source-play-{i}"),
+                format!("{verb}: {} by {}", track.title, track.artist),
+                symbol,
+                enabled,
+                current,
+                play.clone(),
+            ))
+            .child(
+                col()
+                    .grow(1.)
+                    .min_w(0.)
+                    .gap(3.)
+                    .child(
+                        label(
+                            &track.title,
+                            14.,
+                            700.,
+                            if current { ACCENT } else { PRIMARY },
+                        )
+                        .truncate_fade(),
+                    )
+                    .child(
+                        label(
+                            format!(
+                                "{} · {}{}",
+                                if track.artist.is_empty() {
+                                    "Unknown artist"
+                                } else {
+                                    &track.artist
+                                },
+                                track.suffix.to_ascii_uppercase(),
+                                if playing {
+                                    " · Playing"
+                                } else if current && audio.loading {
+                                    " · Opening"
+                                } else if current {
+                                    " · Paused"
+                                } else {
+                                    ""
+                                }
+                            ),
+                            11.,
+                            550.,
+                            MUTED,
+                        )
+                        .truncate_fade(),
+                    ),
+            )
+            .child(actions::icon(
+                format!("source-save-{i}"),
+                format!("Download {} by {}", track.title, track.artist),
+                "download",
+                downloading,
+                false,
+                save.clone(),
+            ));
+        page = page.child(actions::attach(
+            s,
+            id,
+            format!("source-actions-{i}"),
+            &track.title,
+            base,
+            vec![
+                actions::item(format!("source-menu-play-{i}"), verb, symbol, enabled, play),
+                actions::item(
+                    format!("source-menu-save-{i}"),
+                    "Download to this device",
+                    "download",
+                    downloading,
+                    save,
+                ),
+            ],
+        ));
     }
     page.child(row().child(button("sources-local", "Open local library", false, |s| s.navigate(Page::Local))))
         .child(label("Spotify Premium: play in Rune. Spotify’s own offline downloads stay in the official app.", 11., 520., MUTED).wrap())

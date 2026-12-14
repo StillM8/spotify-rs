@@ -74,3 +74,19 @@ preview the card before saving it to a new JSON file. Each category and play cou
 default. Send the file yourself to whoever should see it; they can open it in Rune. The file
 does not contain your Spotify account, current playback, local paths, private settings, or audio.
 This is not a hosted people directory or a live presence feed.
+
+### Track controls
+
+In Music sources, the left sleeve plays or pauses the current server track. The arrow-in-tray
+saves the MP3/FLAC returned by the server to this device. If the server transcodes downloads,
+that is not necessarily the original file. The highlighted row and the source playback strip
+reflect the active track, not merely the last search result selected. The artwork used for a
+server row is a Rune illustration unless the applicable view has an actual locally available cover.
+
+Playlist tracks carry their numbers beside the cover action, and the playlist header has its
+own whole-playlist action. Spotify browsing without an eligible in-app player uses the official
+Web Player action. A metadata-only catalog track offers details and source search; it only gets
+a play action once it is explicitly linked to a local file.
+
+Right-click a supported music row, hold it, or use the ellipsis to reveal its available actions.
+Escape closes the open row menu.

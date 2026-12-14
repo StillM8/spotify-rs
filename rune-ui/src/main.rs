@@ -18,6 +18,7 @@ mod profile_card;
 mod profile_runtime;
 mod profile_view;
 mod profiles;
+mod row_actions;
 mod search_view;
 mod server;
 mod settings_view;
@@ -260,6 +261,9 @@ fn initial_state() -> State {
 
 fn window_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
     if event.key == Key::Escape {
+        if s.row_menu.take().is_some() {
+            return true;
+        }
         if s.shortcuts_open {
             s.shortcuts_open = false;
             return true;
@@ -377,6 +381,78 @@ mod navigation_tests {
         assert!(!rt.state.results.albums.is_empty());
         click(&mut rt, "home");
         assert_eq!(rt.state.page, Page::Home);
+    }
+
+    #[test]
+    fn playlist_cover_actions_open_the_same_menu_from_right_click_hold_and_ellipsis() {
+        let mut s = State::new();
+        s.seed();
+        s.select_playlist(s.playlists[0].clone());
+        let mut rt = Runtime::new(s, view::render, (390., 844.), Env::new(true, 1.0));
+        rt.frame(0.);
+        for _ in 0..24 {
+            rt.frame(1. / 60.);
+        }
+        assert!(rt.find("playlist-open").is_some());
+        let (x, y) = rt.find("open-track-0").unwrap();
+        rt.secondary_down(x, y);
+        rt.secondary_up(x, y);
+        rt.frame(0.);
+        assert!(rt.find("track-menu-play-0").is_some());
+        assert!(rt.state.last_uri.is_none());
+        click(&mut rt, "track-actions-0");
+        assert!(rt.state.row_menu.is_none());
+
+        let (x, y) = rt.find("open-track-0").unwrap();
+        let started = rt.clock();
+        rt.touch(1, rune::TouchPhase::Started, x, y, started);
+        for _ in 0..37 {
+            rt.frame(1. / 60.);
+        }
+        let ended = rt.clock();
+        rt.touch(1, rune::TouchPhase::Ended, x, y, ended);
+        rt.frame(0.);
+        assert!(rt.find("track-menu-play-0").is_some());
+        assert!(
+            rt.state.last_uri.is_none(),
+            "holding the cover must not start playback"
+        );
+        click(&mut rt, "track-menu-play-0");
+        assert!(rt.state.row_menu.is_none());
+        assert!(
+            rt.state
+                .last_uri
+                .as_deref()
+                .is_some_and(|uri| uri.starts_with("spotify:track:"))
+        );
+    }
+
+    #[test]
+    fn home_server_icons_and_context_menu_fit_a_phone_width() {
+        let mut s = State::new();
+        s.demo = true;
+        s.navigate(Page::Sources);
+        s.source.connected = true;
+        s.source.tracks = serde_json::from_value(serde_json::json!([{
+            "id":"server-1","title":"A long title clipped rather than pushing icons offscreen",
+            "artist":"First performer","suffix":"mp3"
+        },{
+            "id":"server-2","title":"The same recording title","artist":"Another performer","suffix":"flac"
+        }])).unwrap();
+        let mut rt = Runtime::new(s, view::render, (320., 700.), Env::new(true, 1.0));
+        rt.frame(0.);
+        for _ in 0..24 {
+            rt.frame(1. / 60.);
+        }
+        let (play_x, _) = rt.find("source-play-0").unwrap();
+        let (save_x, _) = rt.find("source-save-0").unwrap();
+        let (menu_x, _) = rt.find("source-actions-0").unwrap();
+        assert!(play_x < save_x && save_x < menu_x && menu_x + 21. <= 320.);
+        click(&mut rt, "source-actions-0");
+        assert!(rt.find("source-menu-save-0").is_some());
+        click(&mut rt, "source-actions-1");
+        assert!(rt.find("source-menu-save-0").is_none());
+        assert!(rt.find("source-menu-save-1").is_some());
     }
 
     #[test]

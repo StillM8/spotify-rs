@@ -432,6 +432,7 @@ impl State {
         self.transport.use_local();
         self.discovery.listens.break_run();
         self.server_track_label = None;
+        self.source.current_track = None;
         self.local_audio.open_candidates(paths);
         true
     }

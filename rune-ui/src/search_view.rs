@@ -2,14 +2,14 @@
 use std::collections::HashSet;
 use std::path::Path;
 
-use rune::{El, col, row};
+use rune::{El, col, el, row};
 
 use crate::catalog::Recording;
 use crate::discovery::CatalogTab;
 use crate::preferences::Language;
 use crate::state::{Page, State};
 use crate::view::{
-    ACCENT, LINE, MUTED, PRIMARY, SIDE, artwork, button, c, display, ink, kicker, label,
+    ACCENT, HOVER, LINE, MUTED, PRIMARY, SIDE, artwork, button, c, display, ink, kicker, label,
     local_sleeve,
 };
 
@@ -366,22 +366,57 @@ fn spotify_results(mut body: El, s: &State, language: Language) -> (El, usize) {
         body = body.child(section);
     }
     if !s.results.tracks.is_empty() {
+        use crate::row_actions as actions;
         let mut section = group(language.tr("SPOTIFY TRACKS", "CANCIONES DE SPOTIFY"));
         for (i, track) in s.results.tracks.iter().take(TRACK_LIMIT).enumerate() {
-            section = section.child(result_row(
-                artwork(35., ink(&track.album)),
-                track.name.clone(),
-                format!("{} · {}", track.artists, track.album),
-                button(
+            let verb = if s.premium {
+                language.tr("Play", "Reproducir")
+            } else {
+                language.tr("Open in Spotify", "Abrir en Spotify")
+            };
+            let glyph = if s.premium { "play" } else { "open" };
+            let base = result_row(
+                actions::sleeve(
+                    artwork(44., ink(&track.album)),
+                    44.,
                     format!("open-track-{i}"),
-                    if s.premium {
-                        language.tr("Play", "Reproducir")
-                    } else {
-                        language.tr("Open online", "Abrir en la web")
-                    },
-                    s.premium,
+                    format!("{verb}: {}", track.name),
+                    glyph,
+                    true,
+                    false,
                     move |s| s.play_selection(i),
                 ),
+                &track.name,
+                format!("{} · {}", track.artists, track.album),
+                el(),
+            )
+            .key(format!("search-track-row-{i}"))
+            .radius(9.)
+            .hover(c(HOVER));
+            let mut items = vec![actions::item(
+                format!("search-track-menu-play-{i}"),
+                verb,
+                glyph,
+                true,
+                move |s| s.play_selection(i),
+            )];
+            if s.premium {
+                let uri = track.uri.clone();
+                items.push(actions::item(
+                    format!("search-track-menu-web-{i}"),
+                    "Open in Spotify Web Player",
+                    "open",
+                    true,
+                    move |s| s.open(uri.clone()),
+                ));
+            }
+            section = section.child(actions::attach(
+                s,
+                format!("search-track-{i}-{}", track.uri),
+                format!("search-track-actions-{i}"),
+                &track.name,
+                base,
+                items,
             ));
         }
         if s.results.tracks.len() > TRACK_LIMIT {

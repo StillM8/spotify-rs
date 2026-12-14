@@ -1,0 +1,182 @@
+//! Playback rows share an accessible, in-flow action menu across pointer types.
+use crate::{
+    state::State,
+    view::{ACCENT, CARD, HOVER, LINE, MUTED, PRIMARY, c, feedback, label, orbit_icon},
+};
+use rune::{El, col, el, row};
+
+pub fn icon(
+    key: impl Into<String>,
+    title: impl Into<String>,
+    symbol: &str,
+    enabled: bool,
+    selected: bool,
+    apply: impl Fn(&mut State) + 'static,
+) -> El {
+    let title = title.into();
+    feedback(
+        el().key(key.into())
+            .role("button")
+            .label(title.clone())
+            .help(title)
+            .focusable(enabled)
+            .focus_ring(1.5, 1., c(ACCENT))
+            .disabled(!enabled)
+            .size(42., 44.)
+            .radius(12.)
+            .center()
+            .fill(c(if selected { HOVER } else { CARD }).alpha(if enabled { 1. } else { 0.46 }))
+            .hover(c(HOVER))
+            .child(orbit_icon(
+                symbol,
+                if selected {
+                    ACCENT
+                } else if enabled {
+                    PRIMARY
+                } else {
+                    MUTED
+                },
+            ))
+            .on_press(move |s: &mut State| {
+                if enabled {
+                    apply(s)
+                }
+            }),
+    )
+}
+
+pub fn sleeve(
+    art: El,
+    size: f32,
+    key: impl Into<String>,
+    title: impl Into<String>,
+    symbol: &str,
+    enabled: bool,
+    active: bool,
+    apply: impl Fn(&mut State) + 'static,
+) -> El {
+    let title = title.into();
+    let disc = (size * 0.56).clamp(27., 48.);
+    feedback(
+        el().key(key.into())
+            .role("button")
+            .label(title.clone())
+            .help(title)
+            .focusable(enabled)
+            .focus_ring(1.5, 1., c(ACCENT))
+            .disabled(!enabled)
+            .size(size, size)
+            .radius(9.)
+            .center()
+            .child(art.absolute(0., 0.))
+            .child(
+                el().size(disc, disc)
+                    .radius(disc / 2.)
+                    .center()
+                    .fill(
+                        c(if active { 0xf8eee3 } else { 0x110d0b }).alpha(if active {
+                            1.
+                        } else {
+                            0.83
+                        }),
+                    )
+                    .border(1., c(PRIMARY).alpha(0.23))
+                    .child(orbit_icon(symbol, if active { 0x231711 } else { PRIMARY })),
+            )
+            .on_press(move |s: &mut State| {
+                if enabled {
+                    apply(s)
+                }
+            }),
+    )
+}
+
+fn toggle(s: &mut State, id: &str) {
+    s.row_menu = if s.row_menu.as_deref() == Some(id) {
+        None
+    } else {
+        Some(id.to_owned())
+    };
+}
+
+/// Adds a keyboard-accessible ellipsis. A right-click or stationary hold anywhere on the row
+/// opens the same menu, including when the pointer is over a child control.
+pub fn attach(
+    s: &State,
+    id: String,
+    button_key: String,
+    title: &str,
+    base: El,
+    items: Vec<El>,
+) -> El {
+    let expanded = s.row_menu.as_deref() == Some(&id);
+    let secondary = id.clone();
+    let touch = id.clone();
+    let open = id.clone();
+    let base = base
+        .on_secondary_press(move |s: &mut State, _, _| toggle(s, &secondary))
+        .on_long_press(move |s: &mut State, _, _| s.row_menu = Some(touch.clone()))
+        .child(icon(
+            button_key,
+            format!("Actions for {title}"),
+            "more",
+            true,
+            expanded,
+            move |s| toggle(s, &open),
+        ));
+    if !expanded {
+        return base;
+    }
+
+    let actions = items
+        .into_iter()
+        .fold(col().w_full().gap(2.), |list, action| list.child(action));
+    col().w_full().gap(3.).child(base).child(
+        col()
+            .key("track-actions-panel")
+            .w_full()
+            .padding(6.)
+            .gap(2.)
+            .radius(9.)
+            .fill(c(CARD))
+            .border(1., c(LINE))
+            .child(actions),
+    )
+}
+
+pub fn item(
+    key: impl Into<String>,
+    title: impl Into<String>,
+    symbol: &str,
+    enabled: bool,
+    apply: impl Fn(&mut State) + 'static,
+) -> El {
+    let title = title.into();
+    row()
+        .key(key.into())
+        .role("button")
+        .label(title.clone())
+        .focusable(enabled)
+        .focus_ring(1.5, 1., c(ACCENT))
+        .disabled(!enabled)
+        .w_full()
+        .h(39.)
+        .px(9.)
+        .gap(10.)
+        .radius(6.)
+        .center_y()
+        .hover(c(HOVER))
+        .child(orbit_icon(symbol, if enabled { ACCENT } else { MUTED }))
+        .child(label(
+            title,
+            12.,
+            640.,
+            if enabled { PRIMARY } else { MUTED },
+        ))
+        .on_press(move |s: &mut State| {
+            if enabled {
+                s.row_menu = None;
+                apply(s);
+            }
+        })
+}

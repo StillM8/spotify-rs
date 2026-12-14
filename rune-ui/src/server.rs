@@ -27,6 +27,7 @@ pub struct Source {
     pub api_key_mode: bool,
     pub query: TextEdit,
     pub tracks: Vec<Track>,
+    pub current_track: Option<String>,
     pub status: String,
     pub busy: bool,
     pub connected: bool,
@@ -46,6 +47,7 @@ impl Default for Source {
             api_key_mode: false,
             query: TextEdit::new(""),
             tracks: Vec::new(),
+            current_track: None,
             status: String::new(),
             busy: false,
             connected: false,
@@ -69,6 +71,9 @@ pub struct Track {
 }
 
 impl Track {
+    pub fn id(&self) -> &str {
+        &self.id
+    }
     fn ext(&self) -> Option<&'static str> {
         if self.suffix.eq_ignore_ascii_case("flac") {
             Some("flac")
@@ -232,6 +237,7 @@ impl Source {
             .expose_secret(|password| SecretString::new(password.to_owned()));
         self.connected = false;
         self.tracks.clear();
+        self.current_track = None;
         let auth = if self.api_key_mode {
             Auth::ApiKey(secret)
         } else {
@@ -253,6 +259,7 @@ impl Source {
         self.busy = false;
         self.password = SecretInput::new("");
         self.tracks.clear();
+        self.current_track = None;
         self.status = "Disconnected.".into();
     }
 

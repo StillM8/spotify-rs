@@ -236,6 +236,9 @@ impl State {
         // Do not logout: that would revoke the previous profile's locally saved session.
         // Drop the old receiver before starting the new backend to prevent cross-profile replies.
         self.local_audio.stop();
+        self.row_menu = None;
+        self.server_track_label = None;
+        self.source.current_track = None;
         self.backend = None;
         let mut parked = std::mem::take(&mut self.parked_sources);
         parked.insert(previous, std::mem::take(&mut self.source));

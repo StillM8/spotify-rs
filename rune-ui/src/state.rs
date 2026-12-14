@@ -41,6 +41,7 @@ pub struct State {
     pub transport: crate::transport::Transport,
     pub island_open: bool,
     pub shortcuts_open: bool,
+    pub row_menu: Option<String>,
     pub control_api: Option<crate::control_api::ControlApi>,
     pub server_track_label: Option<(String, String)>,
     pub discovery: crate::discovery::Discovery,
@@ -111,6 +112,7 @@ impl State {
             transport: Default::default(),
             island_open: false,
             shortcuts_open: false,
+            row_menu: None,
             control_api: None,
             server_track_label: None,
             discovery: Default::default(),
@@ -245,8 +247,9 @@ impl State {
                 let path = file.path().to_owned();
                 self.play_local_inner(path, false);
                 self.server_audio = Some(file);
+                self.source.current_track = Some(track.id().to_owned());
                 self.server_track_label = Some((track.title, track.artist));
-                self.source.status = "Buffered. Playback controls are in Local audio.".into();
+                self.source.status.clear();
             }
             Ok(Reply::Audio(file, true, _)) => match crate::server::keep_download(file) {
                 Ok(path) => {
@@ -283,6 +286,7 @@ impl State {
         self.transport.use_local();
         self.discovery.listens.break_run();
         self.server_track_label = None;
+        self.source.current_track = None;
         self.local_audio.open(path);
     }
 
@@ -325,6 +329,7 @@ impl State {
     }
 
     pub fn navigate(&mut self, page: Page) {
+        self.row_menu = None;
         self.library_drawer_open = false;
         self.scrub = None;
         self.page = page;
@@ -355,6 +360,7 @@ impl State {
     }
 
     pub fn search(&mut self) {
+        self.row_menu = None;
         self.spotify_artist_uri = None;
         let query = self.query.text.trim().chars().take(200).collect::<String>();
         let request = query.clone();
@@ -413,6 +419,7 @@ impl State {
     }
 
     pub fn select_playlist(&mut self, playlist: PlaylistView) {
+        self.row_menu = None;
         self.library_drawer_open = false;
         let id = playlist.id.clone();
         self.tracks_total = playlist.track_count;
