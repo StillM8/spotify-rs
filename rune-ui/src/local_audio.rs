@@ -21,6 +21,8 @@ pub struct AudioSnapshot {
     pub position: Duration,
     pub playing: bool,
     pub loading: bool,
+    pub seekable: bool,
+    ended: bool,
     pub error: Option<String>,
 }
 
@@ -38,9 +40,11 @@ struct Worker {
 
 enum Command {
     Open(u64, PathBuf),
+    SetPlaying(bool),
     Toggle,
     Stop,
     Seek(Duration),
+    SeekRelative(i32),
 }
 
 impl LocalAudio {
@@ -57,8 +61,20 @@ impl LocalAudio {
     }
 
     pub fn toggle(&mut self) {
-        if self.snapshot.path.is_some() && !self.snapshot.loading {
+        if self.snapshot.path.is_some() {
             self.send(Command::Toggle);
+        }
+    }
+
+    pub fn play(&mut self) {
+        if self.snapshot.path.is_some() {
+            self.send(Command::SetPlaying(true));
+        }
+    }
+
+    pub fn pause(&mut self) {
+        if self.snapshot.path.is_some() {
+            self.send(Command::SetPlaying(false));
         }
     }
 
@@ -69,9 +85,19 @@ impl LocalAudio {
     }
 
     pub fn seek(&mut self, position: Duration) {
-        if self.snapshot.path.is_some() && !self.snapshot.loading {
+        if self.snapshot.seekable {
             self.send(Command::Seek(position));
         }
+    }
+
+    pub fn seek_relative(&mut self, offset_ms: i32) {
+        if self.snapshot.seekable {
+            self.send(Command::SeekRelative(offset_ms));
+        }
+    }
+
+    pub fn take_ended(&mut self) -> bool {
+        std::mem::take(&mut self.snapshot.ended)
     }
 
     pub fn snapshot(&self) -> &AudioSnapshot {
@@ -126,6 +152,8 @@ impl LocalAudio {
     fn failed(&mut self, error: String) {
         self.snapshot.loading = false;
         self.snapshot.playing = false;
+        self.snapshot.seekable = false;
+        self.snapshot.ended = false;
         self.snapshot.error = Some(error);
     }
 }
@@ -166,6 +194,8 @@ fn start_file(snapshot: &mut AudioSnapshot, path: &Path) -> Result<PlayingFile, 
     let sink = Sink::connect_new(stream.mixer());
     sink.append(source);
     snapshot.playing = true;
+    snapshot.seekable = true;
+    snapshot.ended = false;
     Ok(PlayingFile {
         sink,
         _stream: stream,
@@ -196,17 +226,25 @@ fn audio_worker(commands: Receiver<Command>, updates: Sender<(u64, AudioSnapshot
                     Err(e) => snap.error = Some(e),
                 }
             }
-            Ok(Command::Toggle) => {
+            Ok(command @ (Command::Toggle | Command::SetPlaying(_))) => {
+                let play = match command {
+                    Command::SetPlaying(play) => play,
+                    _ => !snap.playing,
+                };
+                if play == snap.playing {
+                    continue;
+                }
+                snap.ended = false;
                 snap.error = None;
                 if let Some(p) = &player {
                     snap.position = p.sink.get_pos();
-                    if snap.playing {
-                        p.sink.pause();
-                    } else {
+                    if play {
                         p.sink.play();
+                    } else {
+                        p.sink.pause();
                     }
-                    snap.playing = !snap.playing;
-                } else if let Some(path) = snap.path.clone() {
+                    snap.playing = play;
+                } else if play && let Some(path) = snap.path.clone() {
                     snap.position = Duration::ZERO;
                     match start_file(&mut snap, &path) {
                         Ok(p) => player = Some(p),
@@ -218,10 +256,25 @@ fn audio_worker(commands: Receiver<Command>, updates: Sender<(u64, AudioSnapshot
                 player = None;
                 snap.position = Duration::ZERO;
                 snap.playing = false;
+                snap.seekable = false;
+                snap.ended = false;
                 snap.error = None;
             }
-            Ok(Command::Seek(position)) => {
+            Ok(command @ (Command::Seek(_) | Command::SeekRelative(_))) => {
                 if let Some(p) = &player {
+                    let position = match command {
+                        Command::Seek(position) => position,
+                        Command::SeekRelative(delta) => {
+                            let current = p.sink.get_pos();
+                            let offset = Duration::from_millis(u64::from(delta.unsigned_abs()));
+                            if delta.is_negative() {
+                                current.saturating_sub(offset)
+                            } else {
+                                current.saturating_add(offset)
+                            }
+                        }
+                        _ => unreachable!(),
+                    };
                     let target = snap.duration.map_or(position, |end| {
                         position.min(end.saturating_sub(Duration::from_millis(1)))
                     });
@@ -239,6 +292,8 @@ fn audio_worker(commands: Receiver<Command>, updates: Sender<(u64, AudioSnapshot
                     if p.sink.empty() {
                         snap.position = snap.duration.unwrap_or(snap.position.max(position));
                         snap.playing = false;
+                        snap.seekable = false;
+                        snap.ended = true;
                         player = None;
                     } else {
                         snap.position = snap.duration.map_or(position, |end| position.min(end));

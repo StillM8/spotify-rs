@@ -18,6 +18,12 @@ pub enum Page {
 pub struct State {
     pub backend: Option<Backend>,
     pub demo: bool,
+    pub local_only: bool,
+    pub transport: crate::transport::Transport,
+    pub island_open: bool,
+    pub shortcuts_open: bool,
+    pub control_api: Option<crate::control_api::ControlApi>,
+    pub server_track_label: Option<(String, String)>,
     pub page: Page,
     pub account: Option<String>,
     pub logging_in: bool,
@@ -62,6 +68,12 @@ impl State {
         Self {
             backend: None,
             demo: false,
+            local_only: false,
+            transport: Default::default(),
+            island_open: false,
+            shortcuts_open: false,
+            control_api: None,
+            server_track_label: None,
             page: Page::Home,
             account: None,
             logging_in: false,
@@ -103,6 +115,34 @@ impl State {
             source: crate::server::Source::default(),
             server_audio: None,
         }
+    }
+
+    pub fn control_snapshot(&self) -> serde_json::Value {
+        let info = self.transport_info();
+        // Integration clients get only Rune-owned playback, not Spotify account or catalog data.
+        if info.source == "spotify" {
+            return serde_json::json!({
+                "version": 1, "source": "idle", "title": "", "subtitle": "",
+                "playing": false, "position_ms": 0, "duration_ms": 0,
+                "shuffle": false, "repeat": "off", "can_play": false,
+                "can_skip": false, "can_seek": false, "can_toggle_modes": false,
+            });
+        }
+        serde_json::json!({
+            "version": 1,
+            "source": info.source,
+            "title": info.title.chars().take(320).collect::<String>(),
+            "subtitle": info.subtitle.chars().take(320).collect::<String>(),
+            "playing": info.playing,
+            "position_ms": info.position_ms,
+            "duration_ms": info.duration_ms,
+            "shuffle": info.shuffle,
+            "repeat": info.repeat,
+            "can_play": info.can_play,
+            "can_skip": info.can_skip,
+            "can_seek": info.can_seek,
+            "can_toggle_modes": info.can_toggle_modes,
+        })
     }
 
     pub fn send(&self, cmd: Cmd) {
@@ -168,13 +208,14 @@ impl State {
                 };
                 self.source.tracks = tracks;
             }
-            Ok(Reply::Audio(file, false)) => {
+            Ok(Reply::Audio(file, false, track)) => {
                 let path = file.path().to_owned();
                 self.play_local(path);
                 self.server_audio = Some(file);
+                self.server_track_label = Some((track.title, track.artist));
                 self.source.status = "Buffered. Playback controls are in Local audio.".into();
             }
-            Ok(Reply::Audio(file, true)) => match crate::server::keep_download(file) {
+            Ok(Reply::Audio(file, true, _)) => match crate::server::keep_download(file) {
                 Ok(path) => {
                     self.add_local_paths(&[path]);
                     self.source.status =
@@ -198,10 +239,16 @@ impl State {
         if self.premium && self.playback.as_ref().is_some_and(|v| v.is_playing) {
             self.send(Cmd::Pause);
         }
+        self.transport.use_local();
+        self.server_track_label = None;
         self.local_audio.open(path);
     }
 
     pub fn login(&mut self) {
+        if self.local_only {
+            self.status = "Relaunch Rune without --local-file to sign in to Spotify.".into();
+            return;
+        }
         if self.logging_in || self.demo {
             return;
         }
@@ -232,14 +279,6 @@ impl State {
         self.send(Cmd::Login {
             client_id,
             redirect_uri,
-        });
-    }
-
-    pub fn toggle_spotify(&mut self) {
-        self.send(if self.playback.as_ref().is_some_and(|p| p.is_playing) {
-            Cmd::Pause
-        } else {
-            Cmd::Resume
         });
     }
 
@@ -338,6 +377,7 @@ impl State {
 
     pub fn open(&mut self, uri: String) {
         self.local_audio.stop();
+        self.transport.use_spotify();
         self.last_uri = Some(uri);
         self.open_web();
     }
@@ -365,6 +405,7 @@ impl State {
         let uri = item.uri.clone();
         if self.premium && !self.demo {
             self.local_audio.stop();
+            self.transport.use_spotify();
             let uris = list.iter().map(|t| t.uri.clone()).collect();
             self.last_uri = Some(uri.clone());
             self.send(Cmd::PlayUris {
@@ -379,6 +420,7 @@ impl State {
     pub fn play_context(&mut self, uri: String) {
         if self.premium && !self.demo {
             self.local_audio.stop();
+            self.transport.use_spotify();
             self.last_uri = Some(uri.clone());
             self.send(Cmd::PlayContext(uri));
         } else {
@@ -404,6 +446,9 @@ impl State {
                     let local_audio = std::mem::take(&mut self.local_audio);
                     let source = std::mem::take(&mut self.source);
                     let server_audio = self.server_audio.take();
+                    let server_track_label = self.server_track_label.take();
+                    let control_api = self.control_api.take();
+                    let transport = std::mem::take(&mut self.transport);
                     let library = std::mem::replace(
                         &mut self.library,
                         crate::library::LocalLibrary::transient(),
@@ -415,6 +460,9 @@ impl State {
                     self.local_audio = local_audio;
                     self.source = source;
                     self.server_audio = server_audio;
+                    self.server_track_label = server_track_label;
+                    self.control_api = control_api;
+                    self.transport = transport;
                     self.library = library;
                     self.library_status = library_status;
                     self.local_path = local_path;

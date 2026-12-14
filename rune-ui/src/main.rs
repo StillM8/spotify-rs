@@ -1,45 +1,63 @@
 mod backend;
 mod config;
+mod control_api;
 mod library;
 mod local_audio;
 mod model;
 mod server;
 mod spotify_link;
 mod state;
+mod transport;
 mod view;
 
-use rune::{AppSpec, Tx};
+use rune::{AppSpec, Key, KeyEvent, Tx};
 use state::State;
-use std::time::Duration;
+use std::{
+    io::{self, Read},
+    path::Path,
+    time::Duration,
+};
 
 fn main() {
-    rune::run(AppSpec::<State> {
+    rune::App::new(AppSpec::<State> {
         min_size: Some((740., 550.)),
-        on_key: Some(|s, event, _| {
-            if event.is_command(' ') && !event.mods.shift {
-                if s.page == state::Page::Local && s.local_audio.snapshot().path.is_some() {
-                    s.local_audio.toggle();
-                    return true;
-                }
-                if s.premium {
-                    s.toggle_spotify();
-                    return true;
-                }
-            }
-            false
-        }),
+        on_key: Some(window_key),
         setup: Some(|s, wake| {
             if !s.demo {
                 s.load_local_library();
                 s.source.load_settings();
-                s.backend = Some(backend::Backend::spawn(move || wake()));
+                let api_wake = wake.clone();
+                if !s.local_only {
+                    s.backend = Some(backend::Backend::spawn(move || wake()));
+                }
+                if let Some(path) = std::env::var_os("RUNE_CONTROL_TOKEN_FILE") {
+                    let port = std::env::var("RUNE_CONTROL_PORT").ok()
+                        .map_or(Some(control_api::DEFAULT_PORT), |v| v.parse::<u16>().ok().filter(|p| *p != 0));
+                    if let Some(port) = port {
+                        let result = read_control_token(Path::new(&path))
+                            .and_then(|token| control_api::ControlApi::start(token.trim_end_matches(['\r', '\n']), port, move || api_wake()));
+                        match result {
+                            Ok(api) => {
+                                api.update(s.control_snapshot());
+                                s.control_api = Some(api);
+                            }
+                            Err(_) => s.status = "Playback API could not start. Check the private token file and local port.".into(),
+                        }
+                    } else {
+                        s.status = "RUNE_CONTROL_PORT must be a valid, nonzero port.".into();
+                    }
+                }
             }
         }),
         poll: Some(|s, now, tx: &mut Tx| {
             let mut changed = s.receive() | s.local_audio.poll() | s.poll_source();
+            changed |= s.poll_transport();
+            changed |= poll_control_requests(s);
+            if let Some(api) = &s.control_api {
+                api.update(s.control_snapshot());
+            }
             let local = s.local_audio.snapshot();
-            if local.loading
-                || local.playing
+            if local.path.is_some()
                 || s.source.busy
                 || matches!(s.page, state::Page::Local | state::Page::Sources)
             {
@@ -59,6 +77,20 @@ fn main() {
             changed
         }),
         scenes: &[
+            ("orbit", |s| {
+                s.seed();
+                s.seed_transport_demo();
+                s.island_open = true;
+            }),
+            ("orbit-mini", |s| {
+                s.seed();
+                s.seed_transport_demo();
+            }),
+            ("shortcuts", |s| {
+                s.seed();
+                s.seed_transport_demo();
+                s.shortcuts_open = true;
+            }),
             ("login", |s| s.demo = true),
             ("home", |s| s.seed()),
             ("sources", |s| {
@@ -93,7 +125,37 @@ fn main() {
             initial_state,
             view::render,
         )
-    });
+    }).media_keys().run();
+}
+
+fn read_control_token(path: &Path) -> io::Result<String> {
+    let invalid = || {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "expected a private regular token file",
+        )
+    };
+    if !std::fs::metadata(path)?.is_file() {
+        return Err(invalid());
+    }
+    let file = std::fs::File::open(path)?;
+    let metadata = file.metadata()?;
+    if !metadata.is_file() || metadata.len() > 256 {
+        return Err(invalid());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if metadata.permissions().mode() & 0o077 != 0 {
+            return Err(invalid());
+        }
+    }
+    let mut token = String::new();
+    file.take(257).read_to_string(&mut token)?;
+    if token.len() > 256 {
+        return Err(invalid());
+    }
+    Ok(token)
 }
 
 fn initial_state() -> State {
@@ -104,15 +166,67 @@ fn initial_state() -> State {
             state.seed();
         } else if arg == "--local-file" {
             if let Some(path) = args.next() {
-                state.demo = true; // Never load Spotify credentials for a local-only launch.
+                state.local_only = true; // Do not start the Spotify backend for this launch.
                 state.navigate(state::Page::Local);
                 state.local_path = rune::TextEdit::new(path.to_string_lossy());
-                state.local_audio.open(std::path::PathBuf::from(path));
+                state.play_local(std::path::PathBuf::from(path));
             }
             break;
         }
     }
     state
+}
+
+fn window_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
+    if event.key == Key::Escape {
+        if s.shortcuts_open {
+            s.shortcuts_open = false;
+            return true;
+        }
+        if s.island_open {
+            s.island_open = false;
+            return true;
+        }
+    }
+    if tx.text_focused() {
+        return false;
+    }
+    if event.mods.shift && event.is_command('k') {
+        s.shortcuts_open = !s.shortcuts_open;
+        return true;
+    }
+    if event.mods.shift && event.is_command('p') && s.transport_info().source != "idle" {
+        s.island_open = !s.island_open;
+        return true;
+    }
+    s.transport_key(event)
+}
+
+fn poll_control_requests(s: &mut State) -> bool {
+    use control_api::ApiCommand as C;
+    use transport::Action as A;
+    let mut changed = false;
+    // The service queue is bounded. Cap work per poll as well.
+    for _ in 0..16 {
+        let Some(command) = s.control_api.as_ref().and_then(|api| api.try_recv()) else {
+            break;
+        };
+        if s.transport_info().source == "spotify" {
+            continue;
+        }
+        changed |= s.apply_transport(match command {
+            C::Play => A::Play,
+            C::Pause => A::Pause,
+            C::Toggle => A::Toggle,
+            C::Next => A::Next,
+            C::Previous => A::Previous,
+            C::Seek { position_ms } => A::Seek(position_ms),
+            C::Shuffle => A::Shuffle,
+            C::Repeat => A::Repeat,
+            C::Stop => A::Stop,
+        });
+    }
+    changed
 }
 
 #[cfg(test)]
@@ -188,6 +302,32 @@ mod navigation_tests {
         click(&mut rt, "sources");
         assert_eq!(rt.state.page, Page::Sources);
         assert!(rt.find("source-url").is_some());
+    }
+
+    #[test]
+    fn orbit_controls_the_same_transport_at_compact_size() {
+        let env = Env {
+            system_dark: true,
+            scale: 1.0,
+        };
+        let mut s = State::new();
+        s.seed_transport_demo();
+        let mut rt = Runtime::new(s, view::render, (740.0, 550.0), env);
+        rt.frame(0.);
+        click(&mut rt, "island-expand");
+        assert!(rt.state.island_open);
+        click(&mut rt, "island-next");
+        assert_eq!(rt.state.transport_info().title, "Intro");
+        click(&mut rt, "island-toggle");
+        assert!(!rt.state.transport_info().playing);
+        click(&mut rt, "island-repeat");
+        assert_eq!(rt.state.transport_info().repeat, "all");
+        click(&mut rt, "island-help");
+        assert!(rt.state.shortcuts_open);
+        click(&mut rt, "close-shortcuts");
+        assert!(!rt.state.shortcuts_open);
+        click(&mut rt, "island-expand");
+        assert!(!rt.state.island_open);
     }
 
     #[test]

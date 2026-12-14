@@ -1,0 +1,645 @@
+//! One source-aware transport shared by buttons, keyboard and app commands.
+
+use crate::{
+    backend::{Cmd, RepeatMode},
+    model::PlaybackView,
+    state::State,
+};
+use rune::{Key, KeyEvent, MediaKey};
+use std::{
+    path::{Path, PathBuf},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Action {
+    Play,
+    Pause,
+    Toggle,
+    Next,
+    Previous,
+    Seek(u32),
+    SeekRelative(i32),
+    Shuffle,
+    Repeat,
+    Stop,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Route {
+    #[default]
+    Auto,
+    Local,
+    Spotify,
+}
+
+pub struct Transport {
+    route: Route,
+    local_shuffle: bool,
+    local_repeat: RepeatMode,
+    // Store the shuffled order for the current library so Previous reverses Next.
+    shuffle_library: Vec<PathBuf>,
+    shuffle_order: Vec<PathBuf>,
+    random: u64,
+    demo_cursor: Option<usize>,
+}
+
+impl Default for Transport {
+    fn default() -> Self {
+        let random = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|t| t.as_nanos() as u64)
+            .unwrap_or(0)
+            ^ u64::from(std::process::id());
+        Self {
+            route: Route::Auto,
+            local_shuffle: false,
+            local_repeat: RepeatMode::Off,
+            shuffle_library: vec![],
+            shuffle_order: vec![],
+            random: random.max(1),
+            demo_cursor: None,
+        }
+    }
+}
+
+impl Transport {
+    pub fn use_local(&mut self) {
+        self.route = Route::Local;
+    }
+
+    pub fn use_spotify(&mut self) {
+        self.route = Route::Spotify;
+    }
+
+    fn neighbour(
+        &mut self,
+        files: Vec<PathBuf>,
+        current: Option<&Path>,
+        forward: bool,
+        wrap: bool,
+    ) -> Option<PathBuf> {
+        if !self.local_shuffle {
+            return neighbour(&files, current, forward, wrap);
+        }
+        if self.shuffle_library != files {
+            self.shuffle_library = files;
+            self.shuffle_order.clone_from(&self.shuffle_library);
+            for to in (1..self.shuffle_order.len()).rev() {
+                self.random ^= self.random << 13;
+                self.random ^= self.random >> 7;
+                self.random ^= self.random << 17;
+                let from = (self.random % (to as u64 + 1)) as usize;
+                self.shuffle_order.swap(from, to);
+            }
+            if let Some(current_index) = index_of(&self.shuffle_order, current) {
+                self.shuffle_order.rotate_left(current_index);
+            }
+        }
+        neighbour(&self.shuffle_order, current, forward, wrap)
+    }
+}
+
+#[derive(Debug)]
+pub struct TransportInfo {
+    pub source: &'static str,
+    pub title: String,
+    pub subtitle: String,
+    pub playing: bool,
+    pub position_ms: u32,
+    pub duration_ms: u32,
+    pub shuffle: bool,
+    pub repeat: &'static str,
+    pub can_play: bool,
+    pub can_skip: bool,
+    pub can_seek: bool,
+    pub can_toggle_modes: bool,
+}
+
+impl State {
+    fn active_route(&self) -> Route {
+        let has_local = self.local_audio.snapshot().path.is_some();
+        match self.transport.route {
+            Route::Auto if has_local => Route::Local,
+            Route::Auto if self.premium => Route::Spotify,
+            route => route,
+        }
+    }
+
+    pub fn transport_info(&self) -> TransportInfo {
+        let local = self.local_audio.snapshot();
+        let entries = self.library.entries();
+        match self.active_route() {
+            Route::Local => {
+                let server = self.server_track_label.as_ref();
+                let title = local
+                    .path
+                    .as_ref()
+                    .and_then(|p| p.file_stem())
+                    .map(|part| part.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| "Local audio".into());
+                let subtitle = if local.loading {
+                    "Opening file…".into()
+                } else if local.error.is_some() {
+                    "Playback unavailable".into()
+                } else if local.format.is_empty() {
+                    "On this device".into()
+                } else {
+                    format!("{} · On this device", local.format)
+                };
+                let (title, subtitle) = if let Some((title, artist)) = server {
+                    (
+                        title.clone(),
+                        if artist.is_empty() {
+                            "From your server".into()
+                        } else {
+                            artist.clone()
+                        },
+                    )
+                } else {
+                    (title, subtitle)
+                };
+                let duration = local.duration.map(ms).unwrap_or(0);
+                let in_library = local
+                    .path
+                    .as_ref()
+                    .is_some_and(|p| entries.iter().any(|entry| &entry.path == p));
+                let can_toggle_modes = server.is_none() && in_library;
+                TransportInfo {
+                    source: "local",
+                    title,
+                    subtitle,
+                    playing: local.playing,
+                    position_ms: ms(local.position),
+                    duration_ms: duration,
+                    shuffle: can_toggle_modes && self.transport.local_shuffle,
+                    repeat: if can_toggle_modes {
+                        mode(self.transport.local_repeat)
+                    } else {
+                        "off"
+                    },
+                    can_play: local.path.is_some() || (server.is_none() && !entries.is_empty()),
+                    can_skip: server.is_none()
+                        && (entries.len() > 1 || (!entries.is_empty() && !in_library)),
+                    can_seek: local.seekable && duration > 0,
+                    can_toggle_modes,
+                }
+            }
+            Route::Spotify if self.premium => {
+                let playback = self.playback.as_ref();
+                let has_track = playback.is_some_and(|p| !p.track_name.is_empty());
+                let duration = playback.map(|p| p.duration_ms).unwrap_or(0);
+                TransportInfo {
+                    source: "spotify",
+                    title: playback
+                        .filter(|_| has_track)
+                        .map(|p| p.track_name.clone())
+                        .unwrap_or_else(|| "Nothing playing".into()),
+                    subtitle: playback
+                        .filter(|p| !p.artists.is_empty())
+                        .map(|p| p.artists.clone())
+                        .unwrap_or_else(|| "Spotify".into()),
+                    playing: playback.is_some_and(|p| p.is_playing),
+                    position_ms: playback.map(|p| progress(p, self.playback_at)).unwrap_or(0),
+                    duration_ms: duration,
+                    shuffle: self.shuffle,
+                    repeat: mode(self.repeat),
+                    can_play: has_track,
+                    can_skip: has_track,
+                    can_seek: has_track && duration > 0,
+                    can_toggle_modes: has_track,
+                }
+            }
+            _ => TransportInfo {
+                source: "idle",
+                title: "Nothing playing".into(),
+                subtitle: "Pick a track to get started".into(),
+                playing: false,
+                position_ms: 0,
+                duration_ms: 0,
+                shuffle: false,
+                repeat: "off",
+                can_play: self.transport.route != Route::Spotify && !entries.is_empty(),
+                can_skip: false,
+                can_seek: false,
+                can_toggle_modes: false,
+            },
+        }
+    }
+
+    pub fn apply_transport(&mut self, action: Action) -> bool {
+        let info = self.transport_info();
+        if !match action {
+            Action::Play | Action::Pause | Action::Toggle | Action::Stop => info.can_play,
+            Action::Next | Action::Previous => info.can_skip,
+            Action::Seek(_) | Action::SeekRelative(_) => info.can_seek,
+            Action::Shuffle | Action::Repeat => info.can_toggle_modes,
+        } {
+            return false;
+        }
+        match info.source {
+            "local" => match action {
+                Action::Play | Action::Toggle if self.local_audio.snapshot().path.is_none() => {
+                    self.play_first_local()
+                }
+                Action::Play => {
+                    self.local_audio.play();
+                    true
+                }
+                Action::Pause => {
+                    self.local_audio.pause();
+                    true
+                }
+                Action::Toggle => {
+                    self.local_audio.toggle();
+                    true
+                }
+                Action::Stop => {
+                    self.local_audio.stop();
+                    true
+                }
+                Action::Seek(pos) => {
+                    self.local_audio
+                        .seek(Duration::from_millis(u64::from(pos.min(info.duration_ms))));
+                    true
+                }
+                Action::SeekRelative(offset) => {
+                    self.local_audio.seek_relative(offset);
+                    true
+                }
+                Action::Next | Action::Previous => {
+                    let forward = action == Action::Next;
+                    let wrap = self.transport.local_repeat != RepeatMode::Off;
+                    let local = self.local_audio.snapshot();
+                    if !forward && info.position_ms > 3_000 && local.seekable {
+                        self.local_audio.seek(Duration::ZERO);
+                        return true;
+                    }
+                    self.skip_local(forward, wrap)
+                }
+                Action::Shuffle => {
+                    self.transport.local_shuffle = !self.transport.local_shuffle;
+                    self.transport.shuffle_library.clear();
+                    self.transport.shuffle_order.clear();
+                    true
+                }
+                Action::Repeat => {
+                    self.transport.local_repeat = self.transport.local_repeat.next();
+                    true
+                }
+            },
+            "spotify" => self.apply_spotify_action(action, &info),
+            _ if matches!(action, Action::Play | Action::Toggle) => self.play_first_local(),
+            _ => false,
+        }
+    }
+
+    pub fn transport_key(&mut self, event: &KeyEvent) -> bool {
+        keyboard_action(event).is_some_and(|action| self.apply_transport(action))
+    }
+
+    /// Call after LocalAudio::poll. An outgoing track's EOF never controls a newly selected source.
+    pub fn poll_transport(&mut self) -> bool {
+        if self.active_route() != Route::Local || !self.local_audio.take_ended() {
+            return false;
+        }
+        if self.server_track_label.is_some()
+            || !self
+                .local_audio
+                .snapshot()
+                .path
+                .as_ref()
+                .is_some_and(|path| {
+                    self.library
+                        .entries()
+                        .iter()
+                        .any(|entry| &entry.path == path)
+                })
+        {
+            return true;
+        }
+        match self.transport.local_repeat {
+            RepeatMode::Track => self.local_audio.play(),
+            RepeatMode::Context => {
+                self.skip_local(true, true);
+            }
+            RepeatMode::Off => {
+                self.skip_local(true, false);
+            }
+        }
+        true
+    }
+
+    fn play_first_local(&mut self) -> bool {
+        let Some(next) = self
+            .library
+            .entries()
+            .first()
+            .map(|entry| entry.path.clone())
+        else {
+            return false;
+        };
+        self.play_local(next);
+        true
+    }
+
+    fn skip_local(&mut self, forward: bool, wrap: bool) -> bool {
+        let current = self.local_audio.snapshot().path.clone();
+        let files = self
+            .library
+            .entries()
+            .iter()
+            .map(|entry| entry.path.clone())
+            .collect();
+        let Some(next) = self
+            .transport
+            .neighbour(files, current.as_deref(), forward, wrap)
+        else {
+            return false;
+        };
+        self.play_local(next);
+        true
+    }
+
+    fn apply_spotify_action(&mut self, action: Action, info: &TransportInfo) -> bool {
+        let cmd = match action {
+            Action::Play if info.playing => return true,
+            Action::Pause | Action::Stop if !info.playing => return true,
+            Action::Play | Action::Pause | Action::Stop | Action::Toggle => {
+                let play = action == Action::Play || (action == Action::Toggle && !info.playing);
+                if let Some(playback) = &mut self.playback {
+                    playback.progress_ms = info.position_ms;
+                    playback.is_playing = play;
+                }
+                self.playback_at = Some(Instant::now());
+                if play { Cmd::Resume } else { Cmd::Pause }
+            }
+            Action::Next | Action::Previous => {
+                let forward = action == Action::Next;
+                if let Some(cursor) = self.transport.demo_cursor {
+                    let next = if forward {
+                        (cursor + 1) % DEMO.len()
+                    } else {
+                        (cursor + DEMO.len() - 1) % DEMO.len()
+                    };
+                    self.set_demo_track(next, 0, info.playing);
+                    return true;
+                }
+                if forward { Cmd::Next } else { Cmd::Prev }
+            }
+            Action::Seek(target) => {
+                let target = target.min(info.duration_ms);
+                if let Some(playback) = &mut self.playback {
+                    playback.progress_ms = target;
+                }
+                self.playback_at = Some(Instant::now());
+                Cmd::Seek(target)
+            }
+            Action::SeekRelative(delta) => {
+                return self.apply_spotify_action(
+                    Action::Seek(info.position_ms.saturating_add_signed(delta)),
+                    info,
+                );
+            }
+            Action::Shuffle => {
+                self.shuffle = !self.shuffle;
+                Cmd::Shuffle(self.shuffle)
+            }
+            Action::Repeat => {
+                self.repeat = self.repeat.next();
+                Cmd::Repeat(self.repeat)
+            }
+        };
+        if !self.demo {
+            self.send(cmd);
+        }
+        true
+    }
+
+    pub fn seed_transport_demo(&mut self) {
+        self.seed();
+        self.premium = true;
+        self.transport.use_spotify();
+        self.set_demo_track(0, 64_000, true);
+    }
+
+    fn set_demo_track(&mut self, at: usize, progress_ms: u32, playing: bool) {
+        let (title, artist, duration_ms) = DEMO[at];
+        self.transport.demo_cursor = Some(at);
+        self.playback_at = Some(Instant::now());
+        self.playback = Some(PlaybackView {
+            is_playing: playing,
+            track_name: title.into(),
+            artists: artist.into(),
+            progress_ms,
+            duration_ms,
+            device_name: "Rune demo player".into(),
+            ..PlaybackView::default()
+        });
+    }
+}
+
+const DEMO: [(&str, &str, u32); 4] = [
+    ("Midnight City", "M83", 244_000),
+    ("Intro", "The xx", 127_000),
+    ("A Real Hero", "College, Electric Youth", 267_000),
+    ("Nightcall", "Kavinsky", 258_000),
+];
+
+fn index_of(files: &[PathBuf], current: Option<&Path>) -> Option<usize> {
+    files
+        .iter()
+        .position(|file| Some(file.as_path()) == current)
+}
+
+fn neighbour(
+    files: &[PathBuf],
+    current: Option<&Path>,
+    forward: bool,
+    wrap: bool,
+) -> Option<PathBuf> {
+    if files.is_empty() {
+        return None;
+    }
+    let index = index_of(files, current);
+    if forward {
+        index
+            .and_then(|i| files.get(i + 1))
+            .or_else(|| {
+                if index.is_none() || wrap {
+                    files.first()
+                } else {
+                    None
+                }
+            })
+            .cloned()
+    } else {
+        index
+            .and_then(|i| i.checked_sub(1))
+            .and_then(|i| files.get(i))
+            .or_else(|| {
+                if index.is_none() || wrap {
+                    files.last()
+                } else {
+                    None
+                }
+            })
+            .cloned()
+    }
+}
+
+fn ms(duration: Duration) -> u32 {
+    duration.as_millis().min(u32::MAX as u128) as u32
+}
+
+fn progress(playback: &PlaybackView, at: Option<Instant>) -> u32 {
+    let elapsed = if playback.is_playing {
+        at.map(|t| ms(t.elapsed())).unwrap_or(0)
+    } else {
+        0
+    };
+    playback
+        .progress_ms
+        .saturating_add(elapsed)
+        .min(playback.duration_ms)
+}
+
+fn mode(mode: RepeatMode) -> &'static str {
+    match mode {
+        RepeatMode::Off => "off",
+        RepeatMode::Context => "all",
+        RepeatMode::Track => "one",
+    }
+}
+
+fn keyboard_action(event: &KeyEvent) -> Option<Action> {
+    match event.key {
+        Key::Media(media) => {
+            return Some(match media {
+                MediaKey::PlayPause => Action::Toggle,
+                MediaKey::Play => Action::Play,
+                MediaKey::Pause => Action::Pause,
+                MediaKey::Next => Action::Next,
+                MediaKey::Previous => Action::Previous,
+                MediaKey::Stop => Action::Stop,
+                MediaKey::FastForward => Action::SeekRelative(5_000),
+                MediaKey::Rewind => Action::SeekRelative(-5_000),
+                _ => return None,
+            });
+        }
+        _ => {}
+    }
+    let m = event.mods;
+    let plain_mod = (m.cmd || m.ctrl) && !m.alt && !(m.logo && m.ctrl);
+    if !plain_mod {
+        return None;
+    }
+    let space = event.is_command(' ') || matches!(&event.key, Key::Text(t) if t == " ");
+    if space && !m.shift {
+        return Some(Action::Toggle);
+    }
+    match (&event.key, m.shift) {
+        (Key::Left, false) => Some(Action::Previous),
+        (Key::Right, false) => Some(Action::Next),
+        (Key::Left, true) => Some(Action::SeekRelative(-5_000)),
+        (Key::Right, true) => Some(Action::SeekRelative(5_000)),
+        (_, true) if event.is_command('s') => Some(Action::Shuffle),
+        (_, true) if event.is_command('r') => Some(Action::Repeat),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rune::Mods;
+
+    #[test]
+    fn shortcuts_ignore_typing_and_altgr() {
+        let key = |key, mods| keyboard_action(&KeyEvent { key, mods });
+        assert_eq!(key(Key::Text(" ".into()), Mods::NONE), None);
+        assert_eq!(key(Key::Right, Mods::SHIFT), None);
+        assert_eq!(key(Key::Text(" ".into()), Mods::CTRL), Some(Action::Toggle));
+        assert_eq!(
+            key(Key::Command(' '), Mods::CMD | Mods::CTRL),
+            Some(Action::Toggle)
+        );
+        assert_eq!(
+            key(Key::Command(' '), Mods::CMD | Mods::CTRL | Mods::ALT),
+            None
+        );
+        assert_eq!(key(Key::Left, Mods::CMD), Some(Action::Previous));
+        assert_eq!(
+            key(Key::Right, Mods::CMD | Mods::SHIFT),
+            Some(Action::SeekRelative(5_000))
+        );
+        assert_eq!(
+            key(Key::Command('s'), Mods::CMD | Mods::SHIFT),
+            Some(Action::Shuffle)
+        );
+        assert_eq!(
+            key(Key::Media(MediaKey::Pause), Mods::NONE),
+            Some(Action::Pause)
+        );
+    }
+
+    #[test]
+    fn ordered_and_shuffled_neighbors_are_reversible_and_respect_wrap() {
+        let files: Vec<_> = ["1.mp3", "2.mp3", "3.flac"]
+            .into_iter()
+            .map(PathBuf::from)
+            .collect();
+        assert_eq!(
+            neighbour(&files, Some(&files[1]), true, false),
+            Some(files[2].clone())
+        );
+        assert_eq!(neighbour(&files, Some(&files[2]), true, false), None);
+        assert_eq!(
+            neighbour(&files, Some(&files[2]), true, true),
+            Some(files[0].clone())
+        );
+        let mut t = Transport {
+            local_shuffle: true,
+            random: 123,
+            ..Transport::default()
+        };
+        let next = t
+            .neighbour(files.clone(), Some(&files[1]), true, false)
+            .unwrap();
+        assert_ne!(&next, &files[1]);
+        assert_eq!(
+            t.neighbour(files.clone(), Some(&next), false, false),
+            Some(files[1].clone())
+        );
+    }
+
+    #[test]
+    fn transport_demo_has_idempotent_pause_and_live_controls() {
+        let mut state = State::new();
+        state.seed_transport_demo();
+        assert!(state.apply_transport(Action::Pause));
+        assert!(state.apply_transport(Action::Pause));
+        assert!(!state.transport_info().playing);
+        assert!(state.apply_transport(Action::Seek(12_000)));
+        assert!(state.apply_transport(Action::SeekRelative(-5_000)));
+        assert_eq!(state.transport_info().position_ms, 7_000);
+        assert!(state.apply_transport(Action::Next));
+        assert_eq!(state.transport_info().title, "Intro");
+        assert!(state.apply_transport(Action::Repeat));
+        assert_eq!(state.transport_info().repeat, "all");
+        assert!(state.apply_transport(Action::Play));
+        assert!(state.apply_transport(Action::Play));
+        assert!(state.transport_info().playing);
+    }
+
+    #[test]
+    fn locally_selected_source_never_resumes_paused_spotify() {
+        let mut state = State::new();
+        state.seed_transport_demo();
+        assert!(state.apply_transport(Action::Pause));
+        state.transport.use_local();
+        assert_eq!(state.transport_info().source, "local");
+        assert!(!state.apply_transport(Action::Play));
+        assert!(!state.playback.unwrap().is_playing);
+    }
+}

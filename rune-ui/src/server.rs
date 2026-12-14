@@ -77,7 +77,7 @@ impl Track {
 pub enum Reply {
     Connected,
     Tracks(Vec<Track>),
-    Audio(NamedTempFile, bool),
+    Audio(NamedTempFile, bool, Track),
 }
 
 enum Action {
@@ -421,7 +421,7 @@ impl Connection {
                 }
                 file.flush()
                     .map_err(|_| "Couldn’t finish writing the audio file.".to_string())?;
-                Ok(Reply::Audio(file, save))
+                Ok(Reply::Audio(file, save, track))
             }
         }
     }

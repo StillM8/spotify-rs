@@ -1,6 +1,7 @@
-use crate::backend::{Cmd, RepeatMode};
+use crate::backend::Cmd;
 use crate::model::{PlaylistView, TrackView};
 use crate::state::{Page, State};
+use crate::transport::{Action as Playback, TransportInfo};
 use rune::{
     Anim, Color, Curve, Cx, Easing, El, Family, LineCap, ScrollSpec, Shape, Spring, TextStyle,
     Transition, col, el, row, text, text_input,
@@ -329,10 +330,21 @@ fn logo() -> El {
 pub fn render(s: &State, cx: &mut Cx<State>) -> El {
     let (width, height) = cx.window_size();
     let compact = width < 1000.;
-    let content_width = width - if compact { 188. } else { 243. };
+    let sidebar_width = if compact { 156. } else { 195. };
+    let content_width = width - sidebar_width - if compact { 32. } else { 48. };
+    let reduce_glass = cx.system_reduced_transparency();
+    let info = s.transport_info();
     let offline_page = matches!(s.page, Page::Local | Page::Sources);
     if s.account.is_none() && !offline_page {
-        return login(s, width, height);
+        return overlays(
+            s,
+            &info,
+            login(s, width, height),
+            width,
+            height,
+            0.,
+            reduce_glass,
+        );
     }
     let mut main = col()
         .grow(1.)
@@ -385,15 +397,18 @@ pub fn render(s: &State, cx: &mut Cx<State>) -> El {
     if s.premium && s.devices_open {
         main = main.child(device_picker(s));
     }
-    if s.page != Page::Local && (s.page != Page::Sources || s.local_audio.snapshot().playing) {
-        main = main.child(footer(s, compact));
+    if info.source != "idle" {
+        main = main.pb(if compact { 96. } else { 102. });
+    } else if s.account.is_some() && !offline_page {
+        main = main.child(web_footer(s, compact));
     }
-    row()
+    let page = row()
         .w_full()
         .h_full()
         .fill(c(BG))
         .child(sidebar(s, compact))
-        .child(main)
+        .child(main);
+    overlays(s, &info, page, width, height, sidebar_width, reduce_glass)
 }
 
 fn login(s: &State, width: f32, height: f32) -> El {
@@ -405,7 +420,14 @@ fn login(s: &State, width: f32, height: f32) -> El {
         .fill(c(SIDE))
         .border_gradient(1., c(0x494039), c(LINE))
         .shadow(14., 36., c(0x0c0806).alpha(0.55))
-        .child(logo())
+        .child(
+            row()
+                .w_full()
+                .center_y()
+                .justify_between()
+                .child(logo())
+                .child(keys_trigger("welcome-keys")),
+        )
         .child(display("Make it a listening room.", 41.).max_lines(2))
         .child(
             label(
@@ -629,7 +651,8 @@ fn sidebar(s: &State, compact: bool) -> El {
                 "Music sources",
                 Page::Sources,
                 s.page == Page::Sources,
-            ));
+            ))
+            .child(keys_trigger("sidebar-keys"));
     }
     base = base
         .child(nav("home", "Home", Page::Home, s.page == Page::Home))
@@ -682,6 +705,7 @@ fn sidebar(s: &State, compact: bool) -> El {
                 .child(links),
         )
         .child(label(s.account.clone().unwrap_or_default(), 12., 650., PRIMARY).truncate_fade())
+        .child(keys_trigger("sidebar-keys"))
         .child(button("logout", "Sign out", false, |s| s.send(Cmd::Logout)));
     base
 }
@@ -729,6 +753,8 @@ fn content(s: &State, compact: bool, width: f32, height: f32) -> El {
                     true,
                     |s| {
                         if s.premium && !s.liked.is_empty() {
+                            s.local_audio.stop();
+                            s.transport.use_spotify();
                             s.send(Cmd::PlayUris {
                                 uris: s.liked.iter().map(|t| t.uri.clone()).collect(),
                                 offset_uri: None,
@@ -1112,207 +1138,529 @@ fn pagination(s: &State, shown: usize, total: u32) -> El {
     }
 }
 
-fn footer(s: &State, compact: bool) -> El {
-    let local = s.local_audio.snapshot();
-    if let Some(name) = local
-        .path
-        .as_ref()
-        .and_then(|p| p.file_name())
-        .filter(|_| local.playing)
-    {
-        return row()
-            .key("local-mini-player")
-            .w_full()
-            .min_h(58.)
-            .padding(10.)
-            .gap(9.)
-            .center_y()
-            .radius(12.)
-            .border(1., c(LINE))
-            .fill(c(SIDE))
-            .child(artwork(33., 3))
-            .child(
-                label(name.to_string_lossy(), 12., 680., PRIMARY)
-                    .grow(1.)
-                    .min_w(0.)
-                    .truncate_fade(),
-            )
-            .child(button("local-mini-pause", "Pause local", true, |s| {
-                s.local_audio.toggle()
-            }))
-            .child(button("local-mini-open", "Local audio", false, |s| {
-                s.navigate(Page::Local)
-            }));
-    }
-    let shell = row()
+fn web_footer(_s: &State, compact: bool) -> El {
+    row()
         .w_full()
         .min_h(64.)
         .padding(if compact { 8. } else { 12. })
         .gap(10.)
-        .radius(0.)
-        .fill(c(BG))
         .border_sides([1., 0., 0., 0.], c(LINE))
-        .center_y();
-    if !s.premium {
-        return shell
-            .child(artwork(34., 1))
-            .child(
-                col()
-                    .grow(1.)
-                    .min_w(0.)
-                    .gap(2.)
-                    .child(label("Spotify", 13., 680., PRIMARY))
-                    .child(label("Free plays in your browser.", 11., 500., MUTED).truncate_fade()),
-            )
-            .child(button(
-                "footer-web",
-                "Open Web Player",
-                false,
-                State::open_web,
-            ))
-            .child(button("premium", "Play in Rune · Premium", true, |s| {
-                s.send(Cmd::EnablePlayer)
-            }));
-    }
-    let playback = s.playback.clone().unwrap_or_default();
-    let progress = if playback.is_playing {
-        let since = s
-            .playback_at
-            .map(|t| t.elapsed().as_millis().min(u32::MAX as u128) as u32)
-            .unwrap_or(0);
-        playback
-            .progress_ms
-            .saturating_add(since)
-            .min(playback.duration_ms)
-    } else {
-        playback.progress_ms
-    };
-    let total = playback.duration_ms;
-    let volume = playback.volume.unwrap_or(70);
-    let controls = row()
-        .gap(5.)
         .center_y()
-        .child(button(
-            "shuffle",
-            if s.shuffle { "Shuffle on" } else { "Shuffle" },
-            false,
-            |s| {
-                s.shuffle = !s.shuffle;
-                s.send(Cmd::Shuffle(s.shuffle));
-            },
-        ))
-        .child(button("previous", "Prev", false, |s| s.send(Cmd::Prev)))
-        .child(button(
-            "toggle",
-            if playback.is_playing { "Pause" } else { "Play" },
-            true,
-            State::toggle_spotify,
-        ))
-        .child(button("next", "Next", false, |s| s.send(Cmd::Next)))
-        .child(button(
-            "repeat",
-            match s.repeat {
-                RepeatMode::Off => "Repeat",
-                RepeatMode::Context => "Repeat all",
-                RepeatMode::Track => "Repeat one",
-            },
-            false,
-            |s| {
-                s.repeat = s.repeat.next();
-                s.send(Cmd::Repeat(s.repeat));
-            },
-        ));
-    let device = row()
-        .gap(6.)
-        .center_y()
-        .child(button(
-            "devices",
-            if s.devices_open {
-                "Hide devices"
-            } else {
-                "Devices"
-            },
-            false,
-            |s| {
-                s.devices_open = !s.devices_open;
-                if s.devices_open {
-                    s.send(Cmd::LoadDevices);
-                }
-            },
-        ))
+        .child(artwork(34., 1))
         .child(
-            slider(
-                s,
-                "spotify-volume",
-                "Volume",
-                u32::from(volume),
-                100,
-                5,
-                |s, value| s.send(Cmd::SetVolume(value as u8)),
-            )
-            .w(62.),
+            col()
+                .grow(1.)
+                .min_w(0.)
+                .gap(2.)
+                .child(label("Spotify", 13., 680., PRIMARY))
+                .child(label("Free plays in your browser.", 11., 500., MUTED).truncate_fade()),
+        )
+        .child(button(
+            "footer-web",
+            "Open Web Player",
+            false,
+            State::open_web,
+        ))
+        .child(button("premium", "Play in Rune · Premium", true, |s| {
+            s.send(Cmd::EnablePlayer)
+        }))
+}
+
+fn keys_trigger(key: &str) -> El {
+    button(key, "Shortcuts", false, |s| {
+        s.shortcuts_open = !s.shortcuts_open
+    })
+    .help("Keyboard shortcuts")
+}
+
+fn smoky_glass(panel: El, radius: f32, solid: bool) -> El {
+    let panel = panel
+        .radius(radius)
+        .fill(c(0x221a1d).alpha(if solid { 1. } else { 0.92 }))
+        .linear_gradient(
+            2.1,
+            [
+                (0., c(0x42313c).alpha(if solid { 1. } else { 0.85 })),
+                (0.58, c(0x261e24).alpha(if solid { 1. } else { 0.90 })),
+                (1., c(0x1c171a).alpha(if solid { 1. } else { 0.95 })),
+            ],
+        )
+        .border_gradient(1., c(0xf6d8c5).alpha(0.57), c(0x912d61).alpha(0.25))
+        .shadow(15., 34., c(0x08040a).alpha(0.66));
+    if solid {
+        panel
+    } else {
+        panel.backdrop_blur(16.)
+    }
+}
+
+fn overlays(
+    s: &State,
+    info: &TransportInfo,
+    content: El,
+    width: f32,
+    height: f32,
+    sidebar: f32,
+    solid: bool,
+) -> El {
+    let mut root = el().w_full().h_full().child(content);
+    if info.source != "idle" {
+        let w = (if s.island_open { 536_f32 } else { 464. }).min(width - sidebar - 32.);
+        let h = if s.island_open {
+            if info.source == "spotify" { 216. } else { 176. }
+        } else {
+            68.
+        };
+        root = root.child(
+            orbit_island(s, info, w, h, solid)
+                .absolute(sidebar + (width - sidebar - w) * 0.5, height - h - 17.)
+                .raise(),
         );
-    let title = col()
+    }
+    if s.shortcuts_open {
+        root = root.child(
+            shortcuts_sheet(s, solid)
+                .absolute((width - 361.).max(12.), 23.)
+                .raise(),
+        );
+    }
+    root
+}
+
+fn orbit_island(s: &State, info: &TransportInfo, width: f32, height: f32, solid: bool) -> El {
+    let expanded = s.island_open;
+    let playback_label = if info.playing { "Pause" } else { "Play" };
+    let palette = ink(&info.title);
+    let art = artwork(if expanded { 52. } else { 40. }, palette).key("orbit-sleeve");
+    let name = if info.title.is_empty() {
+        "Nothing playing".to_owned()
+    } else {
+        info.title.clone()
+    };
+    let subtitle = if info.subtitle.is_empty() {
+        if info.source == "local" {
+            "Local audio"
+        } else {
+            "Spotify Premium"
+        }
+        .to_owned()
+    } else {
+        info.subtitle.clone()
+    };
+    let meta = col()
         .grow(1.)
         .min_w(0.)
         .gap(2.)
-        .child(
-            label(
-                if playback.track_name.is_empty() {
-                    "Nothing playing".into()
-                } else {
-                    playback.track_name
-                },
-                13.,
-                700.,
-                PRIMARY,
-            )
-            .truncate_fade(),
-        )
-        .child(label(playback.artists, 11., 500., MUTED).truncate_fade());
-    let time = row()
-        .w_full()
-        .gap(8.)
-        .center_y()
-        .child(label(duration(progress), 10., 600., MUTED).w(30.))
-        .child(
-            slider(
-                s,
-                "spotify-seek",
-                "Playback position",
-                progress,
-                total,
-                5000,
-                |s, value| s.send(Cmd::Seek(value)),
-            )
-            .grow(1.)
-            .min_w(0.),
-        )
-        .child(label(duration(total), 10., 600., MUTED).w(30.));
-    let top = if compact {
-        col()
-            .w_full()
-            .gap(5.)
-            .child(row().w_full().center_y().child(title).child(device))
-            .child(row().w_full().center().child(controls))
-    } else {
+        .child(label(name, if expanded { 17. } else { 14. }, 720., PRIMARY).truncate_fade())
+        .child(label(subtitle, 11., 520., MUTED).truncate_fade());
+    let title_control = feedback(
         row()
+            .key("island-title")
+            .role("button")
+            .label(if expanded {
+                "Collapse Orbit player"
+            } else {
+                "Expand Orbit player"
+            })
+            .focusable(true)
+            .grow(1.)
+            .min_w(0.)
+            .gap(10.)
+            .center_y()
+            .radius(10.)
+            .child(art)
+            .child(meta)
+            .on_press(|s: &mut State| s.island_open = !s.island_open),
+    );
+    let transport = row()
+        .gap(5.)
+        .center_y()
+        .child(orbit_action(
+            "island-prev",
+            "Previous track",
+            "previous",
+            info.can_skip,
+            false,
+            Playback::Previous,
+        ))
+        .child(orbit_action(
+            "island-toggle",
+            playback_label,
+            if info.playing { "pause" } else { "play" },
+            info.can_play,
+            true,
+            Playback::Toggle,
+        ))
+        .child(orbit_action(
+            "island-next",
+            "Next track",
+            "next",
+            info.can_skip,
+            false,
+            Playback::Next,
+        ))
+        .child(orbit_button(
+            "island-expand",
+            if expanded {
+                "Collapse player"
+            } else {
+                "Expand player"
+            },
+            if expanded { "down" } else { "up" },
+            true,
+            false,
+            |s| s.island_open = !s.island_open,
+        ));
+    let mut panel = col()
+        .key("orbit-player")
+        .size(width, height)
+        .frame_motion(Spring::new(0.33, 0.09))
+        .motion(Spring::new(0.33, 0.08))
+        .transition(Transition::offset(0., 10.).combined(Transition::scale(0.975)))
+        .transition_motion(timed(0.23), timed(0.14))
+        .px(if expanded { 16. } else { 11. })
+        .py(if expanded { 12. } else { 10. })
+        .gap(8.);
+    panel = panel.child(
+        row()
+            .key("orbit-head")
             .w_full()
             .center_y()
+            .gap(9.)
+            .frame_motion(Spring::new(0.28, 0.))
+            .child(title_control)
+            .child(transport),
+    );
+    if expanded {
+        let status = if info.playing {
+            "PLAYING NOW"
+        } else {
+            "ORBIT PLAYER"
+        };
+        let repeat = match info.repeat {
+            "one" => "Repeat one",
+            "all" => "Repeat all",
+            _ => "Repeat off",
+        };
+        let controls = row()
+            .w_full()
+            .center_y()
+            .gap(6.)
+            .child(
+                kicker(status, if info.playing { ACCENT } else { MUTED })
+                    .grow(1.)
+                    .truncate_fade(),
+            )
+            .child(mode_chip(
+                "island-shuffle",
+                if info.shuffle {
+                    "Shuffle on"
+                } else {
+                    "Shuffle"
+                },
+                "shuffle",
+                info.can_toggle_modes && info.can_skip,
+                info.shuffle,
+                Playback::Shuffle,
+            ))
+            .child(mode_chip(
+                "island-repeat",
+                repeat,
+                "repeat",
+                info.can_toggle_modes,
+                info.repeat != "off",
+                Playback::Repeat,
+            ))
+            .child(orbit_button(
+                "island-stop",
+                "Stop local playback",
+                "stop",
+                info.can_play && info.source == "local",
+                false,
+                |s| {
+                    s.apply_transport(Playback::Stop);
+                },
+            ))
+            .child(orbit_button(
+                "island-help",
+                "Keyboard shortcuts",
+                "keys",
+                true,
+                false,
+                |s| s.shortcuts_open = !s.shortcuts_open,
+            ));
+        let timeline = row()
+            .w_full()
+            .center_y()
+            .gap(7.)
+            .child(label(duration(info.position_ms), 10., 640., MUTED).w(30.))
+            .child(
+                slider(
+                    s,
+                    "orbit-seek",
+                    "Playback position",
+                    info.position_ms,
+                    if info.can_seek { info.duration_ms } else { 0 },
+                    5000,
+                    |s, value| {
+                        s.apply_transport(Playback::Seek(value));
+                    },
+                )
+                .grow(1.)
+                .min_w(0.),
+            )
+            .child(label(duration(info.duration_ms), 10., 640., MUTED).w(30.));
+        let mut details = col()
+            .key("orbit-details")
+            .w_full()
             .gap(8.)
-            .child(title)
-            .child(controls)
-            .child(device)
+            .child(timeline)
+            .child(controls);
+        if info.source == "spotify" {
+            let vol = s.playback.as_ref().and_then(|p| p.volume).unwrap_or(70);
+            details = details.child(
+                row()
+                    .w_full()
+                    .center_y()
+                    .gap(8.)
+                    .child(label("Volume", 11., 600., MUTED))
+                    .child(
+                        slider(
+                            s,
+                            "spotify-volume",
+                            "Volume",
+                            u32::from(vol),
+                            100,
+                            5,
+                            |s, value| s.send(Cmd::SetVolume(value as u8)),
+                        )
+                        .w(76.),
+                    )
+                    .child(el().grow(1.))
+                    .child(button("devices", "Playback devices", false, |s| {
+                        s.devices_open = !s.devices_open;
+                        if s.devices_open {
+                            s.island_open = false;
+                            s.send(Cmd::LoadDevices);
+                        }
+                    })),
+            );
+        }
+        panel = panel.child(
+            details
+                .transition(Transition::offset(0., 6.).combined(Transition::opacity()))
+                .transition_motion(timed(0.19), Anim::INSTANT)
+                .enter_delay(0.05),
+        );
+    }
+    smoky_glass(panel, if expanded { 26. } else { 34. }, solid)
+}
+
+fn mode_chip(
+    key: &'static str,
+    title: &'static str,
+    icon: &'static str,
+    enabled: bool,
+    selected: bool,
+    action: Playback,
+) -> El {
+    feedback(
+        row()
+            .key(key)
+            .role("button")
+            .label(title)
+            .focusable(enabled)
+            .disabled(!enabled)
+            .px(8.)
+            .h(34.)
+            .gap(4.)
+            .center_y()
+            .radius(17.)
+            .fill(
+                c(if selected { 0x593d4e } else { 0x382a34 }).alpha(if enabled {
+                    1.
+                } else {
+                    0.45
+                }),
+            )
+            .hover(c(0x634957))
+            .border(1., c(ACCENT).alpha(if selected { 0.49 } else { 0.09 }))
+            .child(orbit_icon(icon, if selected { ACCENT } else { MUTED }))
+            .child(label(
+                title,
+                11.,
+                620.,
+                if selected { ACCENT } else { MUTED },
+            ))
+            .on_press(move |s: &mut State| {
+                if enabled {
+                    s.apply_transport(action);
+                }
+            }),
+    )
+}
+
+fn orbit_action(
+    key: &'static str,
+    title: &'static str,
+    icon: &'static str,
+    enabled: bool,
+    accent: bool,
+    action: Playback,
+) -> El {
+    orbit_button(key, title, icon, enabled, accent, move |s| {
+        s.apply_transport(action);
+    })
+}
+fn orbit_button(
+    key: &'static str,
+    title: &'static str,
+    icon: &'static str,
+    enabled: bool,
+    accent: bool,
+    apply: impl Fn(&mut State) + 'static,
+) -> El {
+    let size = if accent { 40. } else { 34. };
+    feedback(
+        el().key(key)
+            .role("button")
+            .label(title)
+            .help(title)
+            .focusable(enabled)
+            .disabled(!enabled)
+            .size(size, size)
+            .radius(size * 0.5)
+            .center()
+            .fill(c(if accent { ACCENT } else { 0x3e3039 }).alpha(if enabled { 1. } else { 0.48 }))
+            .hover(c(if accent { 0xffddc5 } else { 0x624759 }))
+            .child(orbit_icon(
+                icon,
+                if accent {
+                    ON_ACCENT
+                } else if enabled {
+                    PRIMARY
+                } else {
+                    MUTED
+                },
+            ))
+            .on_press(move |s: &mut State| {
+                if enabled {
+                    apply(s);
+                }
+            }),
+    )
+}
+
+fn orbit_icon(icon: &str, color: u32) -> El {
+    let paths: &[&[[f32; 2]]] = match icon {
+        "play" => &[&[[6., 4.], [14., 9.], [6., 14.], [6., 4.]]],
+        "pause" => &[&[[6., 4.], [6., 14.]], &[[12., 4.], [12., 14.]]],
+        "previous" => &[
+            &[[4., 4.], [4., 14.]],
+            &[[13., 4.], [6., 9.], [13., 14.], [13., 4.]],
+        ],
+        "next" => &[
+            &[[14., 4.], [14., 14.]],
+            &[[5., 4.], [12., 9.], [5., 14.], [5., 4.]],
+        ],
+        "up" => &[&[[5., 11.], [9., 7.], [13., 11.]]],
+        "down" => &[&[[5., 7.], [9., 11.], [13., 7.]]],
+        "stop" => &[&[[5., 5.], [13., 5.], [13., 13.], [5., 13.], [5., 5.]]],
+        "shuffle" => &[
+            &[[3., 5.], [6., 5.], [12., 13.], [15., 13.]],
+            &[[13., 11.], [15., 13.], [13., 15.]],
+            &[[3., 13.], [6., 13.], [12., 5.], [15., 5.]],
+            &[[13., 3.], [15., 5.], [13., 7.]],
+        ],
+        "repeat" => &[
+            &[[4., 7.], [4., 5.], [14., 5.]],
+            &[[12., 3.], [14., 5.], [12., 7.]],
+            &[[14., 11.], [14., 13.], [4., 13.]],
+            &[[6., 11.], [4., 13.], [6., 15.]],
+        ],
+        "keys" => &[
+            &[[2., 5.], [16., 5.], [16., 13.], [2., 13.], [2., 5.]],
+            &[[5., 8.], [6., 8.]],
+            &[[8.5, 8.], [9.5, 8.]],
+            &[[12., 8.], [13., 8.]],
+            &[[6., 10.5], [12., 10.5]],
+        ],
+        "close" => &[&[[5., 5.], [13., 13.]], &[[13., 5.], [5., 13.]]],
+        _ => &[],
     };
-    col()
-        .w_full()
-        .gap(4.)
-        .padding(9.)
-        .radius(14.)
-        .fill(c(SIDE))
-        .border(1., c(LINE))
-        .child(top)
-        .child(time)
+    let shape = paths.iter().fold(Shape::new(), |shape, path| {
+        shape.stroke(path.to_vec(), 1.55, c(color))
+    });
+    el().size(18., 18.).shape(shape)
+}
+
+fn shortcuts_sheet(s: &State, solid: bool) -> El {
+    let cmd = if cfg!(target_os = "macos") {
+        "⌘"
+    } else {
+        "Ctrl"
+    };
+    let mut panel = col()
+        .key("shortcut-sheet")
+        .w(338.)
+        .padding(16.)
+        .gap(8.)
+        .transition(Transition::offset(0., -7.).combined(Transition::scale(0.98)))
+        .transition_motion(timed(0.19), timed(0.12))
+        .child(
+            row()
+                .w_full()
+                .center_y()
+                .justify_between()
+                .child(display("Shortcuts", 27.))
+                .child(orbit_button(
+                    "close-shortcuts",
+                    "Close shortcuts",
+                    "close",
+                    true,
+                    false,
+                    |s| s.shortcuts_open = false,
+                )),
+        );
+    for (verb, keys) in [
+        ("Play or pause", format!("{cmd} + Space")),
+        ("Previous / next track", format!("{cmd} + ← / →")),
+        ("Seek five seconds", format!("{cmd} + Shift + ← / →")),
+        ("Shuffle", format!("{cmd} + Shift + S")),
+        ("Cycle repeat", format!("{cmd} + Shift + R")),
+        ("Expand or collapse Orbit", format!("{cmd} + Shift + P")),
+        ("Show or hide shortcuts", format!("{cmd} + Shift + K")),
+    ] {
+        panel = panel.child(
+            row()
+                .w_full()
+                .center_y()
+                .justify_between()
+                .h(23.)
+                .child(label(verb, 12., 570., PRIMARY))
+                .child(
+                    el().h(22.)
+                        .px(6.)
+                        .radius(5.)
+                        .center()
+                        .fill(c(0x452f41))
+                        .child(label(keys, 10., 650., ACCENT)),
+                ),
+        );
+    }
+    panel = panel.child(
+        label(
+            "Shortcuts work in Rune and leave text fields alone.",
+            11.,
+            510.,
+            MUTED,
+        )
+        .wrap(),
+    );
+    if s.control_api.is_some() {
+        panel = panel.child(kicker("LOCAL CONTROL API ACTIVE", ACCENT));
+    }
+    smoky_glass(panel, 21., solid)
 }
 
 fn slider(
@@ -1547,10 +1895,10 @@ fn local_view(s: &State) -> El {
                             "local-toggle",
                             if audio.playing { "Pause" } else { "Play" },
                             true,
-                            |s| s.local_audio.toggle(),
+                            |s| { s.apply_transport(Playback::Toggle); },
                         ))
                         .child(button("local-stop", "Stop", false, |s| {
-                            s.local_audio.stop()
+                            s.apply_transport(Playback::Stop);
                         })),
                 ),
             6.,
@@ -1843,7 +2191,16 @@ fn device_picker(s: &State) -> El {
         .padding(10.)
         .radius(10.)
         .fill(c(CARD))
-        .child(label("Playback devices", 13., 700., PRIMARY));
+        .child(
+            row()
+                .w_full()
+                .center_y()
+                .justify_between()
+                .child(label("Playback devices", 13., 700., PRIMARY))
+                .child(button("devices-close", "Close", false, |s| {
+                    s.devices_open = false
+                })),
+        );
     if s.devices.is_empty() {
         return reveal(
             panel.child(label(
