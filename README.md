@@ -17,14 +17,14 @@ and move build caches off memory-backed temporary storage.
 
 ## Spotify
 
-- Enter your Spotify app's **Client ID** under **Connection settings**, or build with
+- Enter your Spotify app's **Client ID** under **Settings** on the welcome screen, or build with
   `SPOTIFY_CLIENT_ID=... cargo build --locked` to preconfigure it for your users. Add the exact
   callback `http://127.0.0.1:5588/login` to your Spotify app. Sign in on Spotify's own browser page.
   There is no password field in this app. Spotify's app registration, account and API restrictions apply.
 - After authorization, browse playlists, Liked Songs, search and the current queue where your
   app registration permits. If you're migrating from the legacy shared registration, sign in with
   your own Client ID; a previous token cannot automatically grant access under a different registration.
-- **Enable in-app playback** starts the native Connect player via [librespot](https://github.com/librespot-org/librespot).
+- **Play in Rune · Premium** starts the native Connect player via [librespot](https://github.com/librespot-org/librespot).
   It requires Spotify Premium and Spotify must accept the account, registration and requested endpoint.
   Live service availability is separate from the account-free demo. Free Spotify catalog playback
   uses the Web Player in your browser; you do not have to install the official desktop app.
@@ -45,8 +45,9 @@ cargo run --locked -- --scene playlist --snap playlist.png
 cargo run --locked -- --scene home --prefer reduce-motion --snap home.png
 ```
 
-Snapshot scenes: `login`, `home`, `playlist`, `search`, `liked`, `queue`, `local`.
-The shortcuts and controls do not override Rune's system Reduce Motion preference.
+Snapshot scenes: `login`, `home`, `playlist`, `search`, `liked`, `queue`, `local`, `sources`.
+The abstract playlist sleeves are drawn locally and are not official Spotify artwork.
+Page transitions, cover entrances, and press/hover feedback use Rune's system Reduce Motion preference.
 Headless rendering needs a compatible GPU adapter; Linux software Vulkan also works.
 
 ### Saved library and self-hosted servers

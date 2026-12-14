@@ -2,21 +2,21 @@ use crate::backend::{Cmd, RepeatMode};
 use crate::model::{PlaylistView, TrackView};
 use crate::state::{Page, State};
 use rune::{
-    Anim, Color, Curve, Cx, Easing, El, LineCap, ScrollSpec, Shape, TextStyle, Transition, col, el,
-    row, text, text_input,
+    Anim, Color, Curve, Cx, Easing, El, Family, LineCap, ScrollSpec, Shape, Spring, TextStyle,
+    Transition, col, el, row, text, text_input,
 };
 
-const BG: u32 = 0x101218;
-const SIDE: u32 = 0x181b22;
-const CARD: u32 = 0x242932;
-const ROW: u32 = 0x1a1e26;
-const HOVER: u32 = 0x313a46;
-const HERO: u32 = 0x233d39;
-const PRIMARY: u32 = 0xf4f6fb;
-const MUTED: u32 = 0xa9b4c3;
-const GREEN: u32 = 0x8cf4ba;
-const DARK_GREEN: u32 = 0x0d2118;
-const ERROR: u32 = 0xffb7a6;
+const BG: u32 = 0x151310;
+const SIDE: u32 = 0x1c1916;
+const CARD: u32 = 0x27221e;
+const ROW: u32 = 0x1b1815;
+const HOVER: u32 = 0x352c25;
+const HERO: u32 = 0x362820;
+const PRIMARY: u32 = 0xf8eee3;
+const MUTED: u32 = 0xbaaea1;
+const ACCENT: u32 = 0xffc597;
+const ON_ACCENT: u32 = 0x28160e;
+const ERROR: u32 = 0xffc0b8;
 
 fn c(value: u32) -> Color {
     Color::srgb(value)
@@ -26,19 +26,41 @@ fn label(s: impl Into<String>, size: f32, weight: f32, color: u32) -> El {
         .font(TextStyle::new(size, weight))
         .color(c(color))
 }
-const LINE: u32 = 0x343d49;
+const LINE: u32 = 0x3c332c;
 const PALETTES: [(u32, u32, u32); 5] = [
-    (0x253767, 0x553f76, 0xc4acff),
-    (0x123f43, 0x24655d, 0x8af3c8),
-    (0x47313b, 0x805146, 0xffba9b),
-    (0x26334c, 0x3a557c, 0xaddbff),
-    (0x43402d, 0x76644c, 0xf3de9c),
+    (0x532436, 0xd45e57, 0xffc082),
+    (0x28232e, 0x565069, 0xd9c1ed),
+    (0x653d27, 0xd88b53, 0xffdf9c),
+    (0x193a3e, 0x59817a, 0xb2ded1),
+    (0x313652, 0x6c7daa, 0xd6dff6),
 ];
 
 fn ink(name: &str) -> usize {
-    name.bytes()
-        .fold(0usize, |v, b| v.wrapping_mul(31).wrapping_add(b as usize))
-        % PALETTES.len()
+    let hash = name.bytes().fold(0x811c9dc5_u32, |v, b| {
+        (v ^ u32::from(b)).wrapping_mul(0x01000193)
+    });
+    ((hash ^ (hash >> 16)) as usize) % PALETTES.len()
+}
+
+fn display(title: impl Into<String>, size: f32) -> El {
+    text(title.into())
+        .font(
+            TextStyle::new(size, 620.)
+                .family(Family::Named("Georgia, Noto Serif, Liberation Serif"))
+                .lh(size * 1.09)
+                .tracking(-0.55),
+        )
+        .color(c(PRIMARY))
+}
+
+fn kicker(title: &str, color: u32) -> El {
+    text(title.to_owned())
+        .font(TextStyle::new(10., 740.).tracking(1.2))
+        .color(c(color))
+}
+
+fn mix_rgb(a: u32, b: u32) -> u32 {
+    ((a & 0xfefefe) >> 1) + ((b & 0xfefefe) >> 1)
 }
 
 fn timed(seconds: f32) -> Curve {
@@ -52,10 +74,20 @@ fn reveal(el: El, offset: f32, seconds: f32) -> El {
 }
 
 fn feedback(el: El) -> El {
-    el.hover_motion(timed(0.14), timed(0.17))
-        .press_motion(timed(0.07), timed(0.17))
-        .press_scale(0.97)
-        .focus_ring(2., 2., c(GREEN))
+    el.hover_motion(Spring::new(0.25, 0.10), Spring::new(0.23, 0.0))
+        .press_motion(timed(0.055), Spring::new(0.30, 0.22))
+        .press_scale(0.965)
+        .press_offset(0., 0.8)
+        .press_brightness(0.92)
+        .focus_ring(2., 2., c(ACCENT))
+}
+
+// Presence owns the paint transform: neither the cover nor its neighbours reflow.
+fn sleeve_enter(el: El, delay: f32) -> El {
+    el.transition(Transition::offset(0., 9.).combined(Transition::scale(0.965)))
+        .transition_motion(Spring::new(0.34, 0.08), Anim::INSTANT)
+        .enter_delay(delay)
+        .enter_in_instant()
 }
 
 fn badge(title: &str, color: u32) -> El {
@@ -68,45 +100,89 @@ fn badge(title: &str, color: u32) -> El {
         .child(label(title, 10., 730., color))
 }
 
-// Drawn locally in Rune. The artwork is decorative, not a network image or real album cover.
+// Distinct, deterministic record sleeves. These are illustrations, not Spotify covers.
 fn artwork(size: f32, palette: usize) -> El {
-    let (a, b, accent) = PALETTES[palette % PALETTES.len()];
+    use std::f32::consts::TAU;
+    let palette = palette % PALETTES.len();
+    let (ground, wash, accent) = PALETTES[palette];
     let mut art = Shape::new();
-    let mid = [size * 0.51, size * 0.47];
-    for ring in 0..10 {
-        let radius = size * (0.070 + ring as f32 * 0.041);
-        let points = (0..=64)
+    let segments = if size < 48. { 24 } else { 60 };
+    let path = |f: &dyn Fn(f32) -> [f32; 2]| {
+        (0..=segments)
             .map(|i| {
-                let t = i as f32 * std::f32::consts::TAU / 64.;
-                let bend = 1. + 0.12 * (t * 3. + palette as f32).sin();
-                let x = radius * bend * t.cos();
-                let y = radius * 0.76 * bend * t.sin();
-                [mid[0] + x * 0.88 - y * 0.48, mid[1] + x * 0.48 + y * 0.88]
+                let [x, y] = f(i as f32 / segments as f32);
+                [x * size, y * size]
             })
-            .collect::<Vec<_>>();
+            .collect::<Vec<_>>()
+    };
+    for band in 0..if size < 48. { 7 } else { 25 } {
+        let k = band as f32 / if size < 48. { 7. } else { 25. };
+        let points = path(&|u| {
+            let t = u * TAU;
+            match palette {
+                // An unfurling ribbon.
+                0 => [
+                    0.07 + u * 0.86,
+                    0.51 + 0.27 * (t - k * 2.).sin() + (k - 0.5) * (0.16 + 0.19 * t.cos()),
+                ],
+                // Orbiting ellipses.
+                1 => {
+                    let a = (k - 0.5) * 2.6;
+                    let x = 0.40 * t.cos();
+                    let y = (0.06 + 0.18 * k) * t.sin();
+                    [
+                        0.50 + x * a.cos() - y * a.sin(),
+                        0.49 + x * a.sin() + y * a.cos(),
+                    ]
+                }
+                // The sleeve's record grooves.
+                2 => {
+                    let r = 0.065 + 0.325 * k;
+                    [0.51 + r * t.cos(), 0.50 + r * t.sin()]
+                }
+                // A network of fluid contours.
+                3 => {
+                    let r = (0.05 + 0.30 * k) * (1. + 0.21 * (3. * t + k * 3.).sin());
+                    [0.50 + r * t.cos(), 0.49 + r * t.sin()]
+                }
+                // Two crossing stacks of sound waves.
+                _ => [
+                    0.08 + 0.84 * u,
+                    0.30 + 0.38 * k + 0.17 * (t * 1.25 + k * 3.4).sin(),
+                ],
+            }
+        });
         art = art.stroke(
             points,
-            (size * 0.007).max(0.8),
-            c(accent).alpha(0.29 + ring as f32 * 0.033),
+            (size * 0.0047).max(0.65),
+            c(accent).alpha(0.31 + k * 0.54),
         );
     }
-    let y = size * 0.825;
-    for i in 0..7 {
-        let x = size * (0.14 + i as f32 * 0.042);
-        let h = size * [0.035, 0.07, 0.055, 0.105, 0.072, 0.048, 0.023][i];
-        art = art.line(
-            [x, y - h],
-            [x, y],
-            (size * 0.012).max(1.),
-            LineCap::Round,
-            c(accent),
-        );
+    if size > 54. {
+        // Registration marks add a tactile, printed-sleeve detail.
+        for (x, y) in [(0.08, 0.085), (0.92, 0.085), (0.08, 0.915), (0.92, 0.915)] {
+            art = art
+                .line(
+                    [(x - 0.016) * size, y * size],
+                    [(x + 0.016) * size, y * size],
+                    1.,
+                    LineCap::Round,
+                    c(accent),
+                )
+                .line(
+                    [x * size, (y - 0.016) * size],
+                    [x * size, (y + 0.016) * size],
+                    1.,
+                    LineCap::Round,
+                    c(accent),
+                );
+        }
     }
     el().size(size, size)
-        .radius((size * 0.11).max(7.))
-        .fill(c(a))
-        .linear_gradient(2.2, [(0., c(b)), (0.55, c(a)), (1., c(0x171e32))])
-        .border_gradient(1., c(accent).alpha(0.55), c(accent).alpha(0.15))
+        .radius((size * 0.055).clamp(4., 12.))
+        .fill(c(ground))
+        .linear_gradient(2.34, [(0., c(wash)), (0.82, c(ground))])
+        .border(1., c(accent).alpha(0.27))
         .shape(art)
 }
 
@@ -125,30 +201,84 @@ fn button(
             .h(36.)
             .px(13.)
             .center()
-            .radius(10.)
-            .border(1., c(if emphasized { GREEN } else { LINE }))
-            .fill(c(if emphasized { GREEN } else { CARD }))
-            .hover(c(if emphasized { 0x91f1b4 } else { HOVER }))
+            .radius(18.)
+            .border(1., c(if emphasized { ACCENT } else { LINE }))
+            .fill(c(if emphasized { ACCENT } else { CARD }))
+            .hover(c(if emphasized { 0xffd5b5 } else { HOVER }))
             .child(label(
                 title,
                 12.,
                 650.,
-                if emphasized { DARK_GREEN } else { PRIMARY },
+                if emphasized { ON_ACCENT } else { PRIMARY },
             ))
             .on_press(f),
     )
 }
+fn nav_icon(page: Page, active: bool) -> El {
+    let ink = c(if active { ACCENT } else { MUTED });
+    let paths: &[&[[f32; 2]]] = match page {
+        Page::Home => &[
+            &[[2., 8.], [9., 2.], [16., 8.]],
+            &[[4., 7.], [4., 15.], [14., 15.], [14., 7.]],
+        ],
+        Page::Search => &[
+            &[[14., 12.], [17., 15.]],
+            &[
+                [15., 7.5],
+                [14., 11.],
+                [11., 13.],
+                [7., 13.],
+                [4., 11.],
+                [3., 7.5],
+                [4., 4.],
+                [7., 2.],
+                [11., 2.],
+                [14., 4.],
+                [15., 7.5],
+            ],
+        ],
+        Page::Liked => &[&[
+            [9., 15.],
+            [3., 9.],
+            [2., 6.],
+            [3., 4.],
+            [6., 3.],
+            [9., 5.],
+            [12., 3.],
+            [15., 4.],
+            [16., 6.],
+            [15., 9.],
+            [9., 15.],
+        ]],
+        Page::Queue => &[
+            &[[3., 4.], [15., 4.]],
+            &[[3., 9.], [15., 9.]],
+            &[[3., 14.], [11., 14.]],
+        ],
+        Page::Local => &[&[
+            [2., 6.],
+            [7., 6.],
+            [9., 8.],
+            [16., 8.],
+            [16., 15.],
+            [2., 15.],
+            [2., 6.],
+        ]],
+        Page::Sources => &[
+            &[[3., 3.], [15., 3.], [15., 7.], [3., 7.], [3., 3.]],
+            &[[3., 11.], [15., 11.], [15., 15.], [3., 15.], [3., 11.]],
+            &[[6., 5.], [7., 5.]],
+            &[[6., 13.], [7., 13.]],
+        ],
+        _ => &[],
+    };
+    let icon = paths.iter().fold(Shape::new(), |shape, path| {
+        shape.stroke(path.to_vec(), 1.45, ink)
+    });
+    el().size(18., 18.).shape(icon)
+}
 fn nav(key: &str, title: &str, page: Page, active: bool) -> El {
     let title = title.to_owned();
-    let symbol = match page {
-        Page::Home => "⌂",
-        Page::Search => "⌕",
-        Page::Liked => "♥",
-        Page::Queue => "≡",
-        Page::Local => "♪",
-        Page::Sources => "⚙",
-        _ => "·",
-    };
     feedback(
         row()
             .key(key.to_owned())
@@ -157,24 +287,26 @@ fn nav(key: &str, title: &str, page: Page, active: bool) -> El {
             .focusable(true)
             .w_full()
             .h(36.)
-            .px(10.)
+            .px(8.)
             .center_y()
             .radius(8.)
             .fill(c(if active { HERO } else { SIDE }))
             .hover(c(HOVER))
-            .gap(8.)
+            .gap(6.)
             .child(
                 el().w(3.)
                     .h(13.)
                     .radius(2.)
-                    .fill(c(GREEN).alpha(if active { 1. } else { 0. })),
+                    .fill(c(ACCENT))
+                    .opacity(if active { 1. } else { 0. })
+                    .opacity_motion(timed(0.18)),
             )
-            .child(label(symbol, 16., 680., if active { GREEN } else { MUTED }).w(18.))
+            .child(nav_icon(page, active))
             .child(label(
                 title,
                 13.,
                 if active { 680. } else { 510. },
-                if active { GREEN } else { PRIMARY },
+                if active { ACCENT } else { PRIMARY },
             ))
             .on_press(move |s: &mut State| s.navigate(page)),
     )
@@ -187,75 +319,75 @@ fn glyph(mark: &str, back: u32, size: f32) -> El {
         .child(label(mark.to_owned(), size * 0.43, 740., PRIMARY))
 }
 fn logo() -> El {
-    row().gap(9.).center_y().child(artwork(32., 1)).child(
-        col()
-            .gap(1.)
-            .child(label("Spotify-rs", 16., 760., PRIMARY))
-            .child(label("RUNE EDITION", 9., 690., MUTED)),
-    )
+    row()
+        .gap(9.)
+        .center_y()
+        .child(artwork(32., 1))
+        .child(col().gap(1.).child(label("Rune", 22., 760., PRIMARY)))
 }
 
 pub fn render(s: &State, cx: &mut Cx<State>) -> El {
     let (width, height) = cx.window_size();
     let compact = width < 1000.;
+    let content_width = width - if compact { 188. } else { 243. };
     let offline_page = matches!(s.page, Page::Local | Page::Sources);
     if s.account.is_none() && !offline_page {
         return login(s, width, height);
     }
-    let main = col()
+    let mut main = col()
         .grow(1.)
         .min_w(0.)
         .h_full()
-        .gap(12.)
-        .padding(if compact { 13. } else { 19. })
-        .fill(c(BG))
-        .child(if offline_page { el() } else { searchbar(s) })
-        .child(
-            col()
-                .key(format!(
-                    "scroll-{:?}-{}",
-                    s.page,
-                    if s.page == Page::Playlist {
-                        s.selected
-                            .as_ref()
-                            .map(|p| p.id.as_str())
-                            .unwrap_or_default()
-                    } else {
-                        ""
-                    }
-                ))
-                .grow(1.)
-                .min_h(0.)
-                .w_full()
-                .scroll(ScrollSpec::default())
-                // Snap the old scroll surface away; two full pages of text should not overlap.
-                .transition_motion(Anim::INSTANT, Anim::INSTANT)
-                .child(
-                    reveal(
-                        content(s, compact).key(match s.page {
-                            Page::Playlist => format!(
-                                "page-playlist-{}",
-                                s.selected
-                                    .as_ref()
-                                    .map(|p| p.id.as_str())
-                                    .unwrap_or_default()
-                            ),
-                            _ => format!("page-{:?}", s.page),
-                        }),
-                        12.,
-                        0.24,
-                    )
-                    .transition_motion(timed(0.24), Anim::INSTANT),
-                ),
-        )
-        .child(device_picker(s))
-        .child(if s.page == Page::Local {
-            el()
-        } else if s.page == Page::Sources && !s.local_audio.snapshot().playing {
-            el()
-        } else {
-            footer(s, compact)
-        });
+        .gap(17.)
+        .padding(if compact { 16. } else { 24. })
+        .fill(c(BG));
+    if s.page == Page::Search {
+        main = main.child(searchbar(s));
+    }
+    main = main.child(
+        col()
+            .key(format!(
+                "scroll-{:?}-{}",
+                s.page,
+                if s.page == Page::Playlist {
+                    s.selected
+                        .as_ref()
+                        .map(|p| p.id.as_str())
+                        .unwrap_or_default()
+                } else {
+                    ""
+                }
+            ))
+            .grow(1.)
+            .min_h(0.)
+            .w_full()
+            .scroll(ScrollSpec::default())
+            // Snap the old scroll surface away; two full pages of text should not overlap.
+            .transition_motion(Anim::INSTANT, Anim::INSTANT)
+            .child(
+                reveal(
+                    content(s, compact, content_width, height).key(match s.page {
+                        Page::Playlist => format!(
+                            "page-playlist-{}",
+                            s.selected
+                                .as_ref()
+                                .map(|p| p.id.as_str())
+                                .unwrap_or_default()
+                        ),
+                        _ => format!("page-{:?}", s.page),
+                    }),
+                    8.,
+                    0.23,
+                )
+                .transition_motion(timed(0.23), Anim::INSTANT),
+            ),
+    );
+    if s.premium && s.devices_open {
+        main = main.child(device_picker(s));
+    }
+    if s.page != Page::Local && (s.page != Page::Sources || s.local_audio.snapshot().playing) {
+        main = main.child(footer(s, compact));
+    }
     row()
         .w_full()
         .h_full()
@@ -271,13 +403,13 @@ fn login(s: &State, width: f32, height: f32) -> El {
         .gap(12.)
         .radius(20.)
         .fill(c(SIDE))
-        .border_gradient(1., c(0x465065), c(LINE))
-        .shadow(14., 36., c(0x05070c).alpha(0.55))
+        .border_gradient(1., c(0x494039), c(LINE))
+        .shadow(14., 36., c(0x0c0806).alpha(0.55))
         .child(logo())
-        .child(label("Find your next listen.", 31., 790., PRIMARY))
+        .child(display("Make it a listening room.", 41.).max_lines(2))
         .child(
             label(
-                "Your Spotify library and local audio in one native app.",
+                "Spotify, your own files, and your music server. One place to listen.",
                 13.,
                 480.,
                 MUTED,
@@ -286,7 +418,7 @@ fn login(s: &State, width: f32, height: f32) -> El {
         )
         .child(if s.logging_in {
             reveal(
-                badge("WAITING FOR BROWSER", GREEN).key("auth-badge"),
+                badge("WAITING FOR BROWSER", ACCENT).key("auth-badge"),
                 4.,
                 0.17,
             )
@@ -303,28 +435,37 @@ fn login(s: &State, width: f32, height: f32) -> El {
             true,
             State::login,
         ))
-        .child(button("guest", "Open Spotify Web Player", false, |s| {
-            s.open("spotify:".into())
-        }))
-        .child(button("login-web", "Play a local file", false, |s| {
-            s.navigate(Page::Local)
-        }))
-        .child(button(
-            "login-sources",
-            "Connect a music server",
-            false,
-            |s| s.navigate(Page::Sources),
-        ))
-        .child(button(
-            "advanced",
-            if s.advanced {
-                "Hide connection settings"
-            } else {
-                "Connection settings"
-            },
-            false,
-            |s| s.advanced = !s.advanced,
-        ));
+        .child(
+            row()
+                .gap(8.)
+                .child(button("guest", "Open Spotify Web Player", false, |s| {
+                    s.open("spotify:".into())
+                }))
+                .child(button(
+                    "advanced",
+                    if s.advanced {
+                        "Hide settings"
+                    } else {
+                        "Settings"
+                    },
+                    false,
+                    |s| {
+                        s.advanced = !s.advanced;
+                    },
+                )),
+        )
+        .child(el().h(1.).w_full().fill(c(LINE)))
+        .child(kicker("LISTEN WITHOUT SPOTIFY", MUTED))
+        .child(
+            row()
+                .gap(8.)
+                .child(button("login-web", "Local audio", false, |s| {
+                    s.navigate(Page::Local)
+                }))
+                .child(button("login-sources", "Music server", false, |s| {
+                    s.navigate(Page::Sources)
+                })),
+        );
     if let Some(url) = &s.login_url {
         let url = url.clone();
         panel = panel.child(button(
@@ -386,12 +527,12 @@ fn login(s: &State, width: f32, height: f32) -> El {
             .clamp(275., 400.)
             .min((height - 90.).max(250.));
         composition = composition.child(
-            col().gap(10.).child(artwork(side, 1)).child(
+            col().gap(10.).child(artwork(side, 2)).child(
                 row()
                     .w_full()
                     .justify_between()
-                    .child(label("THE LISTENING ROOM", 10., 760., GREEN))
-                    .child(label("01  /  RUNE", 10., 650., MUTED)),
+                    .child(kicker("THE LISTENING ROOM", ACCENT))
+                    .child(label("VOL. 01", 10., 650., MUTED)),
             ),
         );
     }
@@ -399,7 +540,7 @@ fn login(s: &State, width: f32, height: f32) -> El {
         .h_full()
         .w_full()
         .fill(c(BG))
-        .radial_gradient([0.20, 0.38], 650., [(0., c(0x243d44)), (1., c(BG))])
+        .radial_gradient([0.20, 0.38], 650., [(0., c(0x38251c)), (1., c(BG))])
         .scroll(ScrollSpec::default())
         .center()
         .padding(16.)
@@ -420,7 +561,7 @@ fn searchbar(s: &State) -> El {
                 .single_line()
                 .h(40.)
                 .border(1., c(LINE))
-                .focus_ring(2., 1., c(GREEN))
+                .focus_ring(2., 1., c(ACCENT))
                 .grow(1.)
                 .min_w(100.)
                 .px(13.)
@@ -452,13 +593,13 @@ fn sidebar(s: &State, compact: bool) -> El {
                 .radius(7.)
                 .fill(c(if active { HERO } else { SIDE }))
                 .hover(c(HOVER))
-                .child(glyph(&initial(&p.name), 0x31563f, 23.))
+                .child(artwork(24., ink(&p.name)))
                 .child(
                     label(
                         p.name.clone(),
                         12.,
                         520.,
-                        if active { GREEN } else { PRIMARY },
+                        if active { ACCENT } else { PRIMARY },
                     )
                     .truncate_fade(),
                 )
@@ -466,14 +607,14 @@ fn sidebar(s: &State, compact: bool) -> El {
         );
     }
     let mut base = col()
-        .w(if compact { 165. } else { 211. })
+        .w(if compact { 156. } else { 195. })
         .h_full()
         .padding(15.)
         .gap(6.)
         .fill(c(SIDE))
         .border_sides([0., 1., 0., 0.], c(LINE))
         .child(logo())
-        .child(el().h(9.));
+        .child(el().h(14.));
     if s.account.is_none() {
         return base
             .child(nav("back-login", "Back to sign in", Page::Home, false))
@@ -525,7 +666,7 @@ fn sidebar(s: &State, compact: bool) -> El {
                 .justify_between()
                 .child(label("YOUR PLAYLISTS", 10., 690., MUTED))
                 .child(
-                    label("Reload", 11., 600., GREEN)
+                    label("Reload", 11., 600., ACCENT)
                         .key("reload")
                         .role("button")
                         .focusable(true)
@@ -545,7 +686,7 @@ fn sidebar(s: &State, compact: bool) -> El {
     base
 }
 
-fn content(s: &State, compact: bool) -> El {
+fn content(s: &State, compact: bool, width: f32, height: f32) -> El {
     let mut section = col().w_full().gap(15.).pb(12.);
     if !s.status.is_empty() {
         section = section.child(
@@ -567,11 +708,11 @@ fn content(s: &State, compact: bool) -> El {
         );
     }
     match s.page {
-        Page::Home => section.child(home(s, compact)),
+        Page::Home => section.child(home(s, compact, width, height)),
         Page::Search => section.child(search_results(s, compact)),
         Page::Playlist => section.child(playlist(s, compact)),
         Page::Local => section.child(local_view(s)),
-        Page::Sources => section.child(sources_view(s)),
+        Page::Sources => section.child(sources_view(s, compact)),
         Page::Liked => {
             let section = section.child(hero(
                 "COLLECTION",
@@ -639,58 +780,110 @@ fn hero(kicker: &str, title: &str, sub: &str, icon: &str, action: El) -> El {
         .gap(20.)
         .radius(17.)
         .fill(c(a))
-        .linear_gradient(2.22, [(0., c(b)), (0.64, c(a)), (1., c(0x171e30))])
+        .linear_gradient(2.22, [(0., c(b)), (0.64, c(a)), (1., c(0x241915))])
         .border_gradient(1., c(accent).alpha(0.48), c(accent).alpha(0.17))
         .center_y()
-        .child(artwork(110., palette))
+        .child(sleeve_enter(
+            artwork(110., palette).key("hero-sleeve"),
+            0.025,
+        ))
         .child(
             col()
                 .grow(1.)
                 .min_w(0.)
                 .gap(7.)
                 .child(row().child(badge(kicker, accent)))
-                .child(label(title, 34., 770., PRIMARY).truncate_fade())
-                .child(label(sub, 13., 500., 0xd1dae8).wrap())
+                .child(display(title, 35.).max_lines(2))
+                .child(label(sub, 13., 500., 0xe7cfc1).wrap())
                 .child(row().child(action)),
         )
 }
 fn heading(title: &str, subtitle: &str) -> El {
     col()
         .gap(4.)
-        .child(label(title, 28., 750., PRIMARY))
+        .child(display(title, 32.).max_lines(2))
         .child(label(subtitle, 13., 510., MUTED))
 }
 
-fn home(s: &State, compact: bool) -> El {
-    let mut base = col()
-        .w_full()
-        .gap(14.)
-        .child(hero(
-            "SPOTIFY LIBRARY",
-            "Back to the music.",
-            "Pick up with a playlist, or find something new.",
-            "♪",
-            button("home-search", "Browse music", true, |s| {
-                s.navigate(Page::Search)
-            }),
-        ))
-        .child(heading(
-            "Your playlists",
-            "Jump straight into your collection.",
-        ));
-    if s.playlists.is_empty() {
-        base = base.child(label(
-            "No playlists loaded. Use Reload to try again.",
-            13.,
-            500.,
-            MUTED,
+fn home(s: &State, compact: bool, width: f32, height: f32) -> El {
+    let mut base = col().w_full().gap(18.);
+    if let Some(featured) = s.playlists.first().cloned() {
+        let palette = ink(&featured.name);
+        let (ground, wash, accent) = PALETTES[palette];
+        let title = featured.name.clone();
+        base = base.child(
+            row()
+                .w_full()
+                .center_y()
+                .gap(if compact { 18. } else { 32. })
+                .padding(if compact { 18. } else { 26. })
+                .radius(16.)
+                .fill(c(ground))
+                .linear_gradient(
+                    2.2,
+                    [
+                        (0., c(0x251b17)),
+                        (0.56, c(ground)),
+                        (1., c(mix_rgb(wash, ground))),
+                    ],
+                )
+                .child(
+                    col()
+                        .grow(1.)
+                        .min_w(0.)
+                        .gap(10.)
+                        .child(kicker("FROM YOUR LIBRARY", accent))
+                        .child(display(title, if compact { 34. } else { 53. }).max_lines(2))
+                        .child(label(
+                            format!("{} tracks", featured.track_count),
+                            13.,
+                            530.,
+                            0xf4ddd0,
+                        ))
+                        .child(row().gap(8.).child(button(
+                            "home-card-0",
+                            "View playlist",
+                            true,
+                            move |s| s.select_playlist(featured.clone()),
+                        ))),
+                )
+                .child(sleeve_enter(
+                    artwork(if compact { 120. } else { 178. }, palette).key("featured-sleeve"),
+                    0.025,
+                )),
+        );
+    } else {
+        base = base.child(heading(
+            "Your library",
+            "Use Reload to fetch your Spotify playlists.",
         ));
     }
-    let columns = if compact { 2 } else { 3 };
+    base = base.child(
+        row()
+            .w_full()
+            .center_y()
+            .justify_between()
+            .child(display("Your playlists", 28.))
+            .child(label(
+                format!("{} in library", s.playlists.len()),
+                11.,
+                570.,
+                MUTED,
+            )),
+    );
+    // Use fewer, larger covers at narrow widths, without shrinking text.
+    let columns = if compact { 2 } else { 4 };
+    let tile = (width - 10. * (columns as f32 - 1.)) / columns as f32;
+    let size_limit = if compact {
+        (height - 404.).clamp(108., 178.)
+    } else {
+        226.
+    };
+    let size = (tile - 26.).clamp(96., size_limit);
     for (group, batch) in s.playlists.chunks(columns).enumerate() {
         let mut grid = row().w_full().gap(10.);
         for (i, p) in batch.iter().enumerate() {
-            grid = grid.child(card(group * columns + i, p));
+            grid = grid.child(card(group * columns + i, p, size));
         }
         for _ in batch.len()..columns {
             grid = grid.child(el().grow(1.).min_w(0.));
@@ -699,37 +892,37 @@ fn home(s: &State, compact: bool) -> El {
     }
     base
 }
-fn card(i: usize, p: &PlaylistView) -> El {
+fn card(i: usize, p: &PlaylistView, size: f32) -> El {
     let p = p.clone();
-    feedback(
+    // A visible cover with a quiet hit surface; focus and hover do not reflow the shelf.
+    let card = feedback(
         col()
-            .key(format!("home-card-{i}"))
+            .key(format!("shelf-playlist-{i}"))
             .role("button")
             .label(p.name.clone())
             .focusable(true)
             .grow(1.)
             .min_w(0.)
-            .padding(12.)
-            .gap(9.)
-            .radius(11.)
-            .fill(c(CARD))
-            .border(1., c(LINE))
-            .hover_border(c(GREEN).alpha(0.53))
+            .padding(8.)
+            .gap(6.)
+            .radius(12.)
+            .fill(c(BG))
             .hover(c(HOVER))
-            .hover_scale(1.018)
+            .hover_group()
             .child(
-                row()
-                    .w_full()
-                    .justify_between()
-                    .center_y()
-                    .child(artwork(64., ink(&p.name)))
-                    .child(label("↗", 16., 650., MUTED)),
+                artwork(size, ink(&p.name))
+                    .group_scale(1.035)
+                    .group_border(c(ACCENT).alpha(0.67)),
             )
-            .child(label(p.name.clone(), 15., 680., PRIMARY).truncate_fade())
+            .child(label(p.name.clone(), 14., 680., PRIMARY).truncate_fade())
             .child(label(format!("{} tracks", p.track_count), 11., 500., MUTED))
             .on_press(move |s: &mut State| s.select_playlist(p.clone())),
-    )
-    .enter_delay((i.min(5) as f32) * 0.026)
+    );
+    if i < 8 {
+        sleeve_enter(card, 0.038 + (i % 4) as f32 * 0.025)
+    } else {
+        card
+    }
 }
 fn playlist(s: &State, compact: bool) -> El {
     let Some(p) = &s.selected else {
@@ -815,7 +1008,7 @@ fn search_results(s: &State, compact: bool) -> El {
                     .center_y()
                     .radius(9.)
                     .fill(c(ROW))
-                    .child(glyph(&initial(name), 0x31563f, 32.))
+                    .child(glyph(&initial(name), 0x584137, 32.))
                     .child(
                         col()
                             .grow(1.)
@@ -956,9 +1149,9 @@ fn footer(s: &State, compact: bool) -> El {
         .min_h(64.)
         .padding(if compact { 8. } else { 12. })
         .gap(10.)
-        .radius(14.)
-        .fill(c(SIDE))
-        .border_gradient(1., c(0x424c5a), c(LINE))
+        .radius(0.)
+        .fill(c(BG))
+        .border_sides([1., 0., 0., 0.], c(LINE))
         .center_y();
     if !s.premium {
         return shell
@@ -968,16 +1161,8 @@ fn footer(s: &State, compact: bool) -> El {
                     .grow(1.)
                     .min_w(0.)
                     .gap(2.)
-                    .child(label("Spotify playback", 13., 680., PRIMARY))
-                    .child(
-                        label(
-                            "Premium plays here. Free uses the browser.",
-                            11.,
-                            500.,
-                            MUTED,
-                        )
-                        .truncate_fade(),
-                    ),
+                    .child(label("Spotify", 13., 680., PRIMARY))
+                    .child(label("Free plays in your browser.", 11., 500., MUTED).truncate_fade()),
             )
             .child(button(
                 "footer-web",
@@ -985,7 +1170,7 @@ fn footer(s: &State, compact: bool) -> El {
                 false,
                 State::open_web,
             ))
-            .child(button("premium", "Enable in-app playback", true, |s| {
+            .child(button("premium", "Play in Rune · Premium", true, |s| {
                 s.send(Cmd::EnablePlayer)
             }));
     }
@@ -1155,7 +1340,13 @@ fn slider(
         .h(5.)
         .radius(3.)
         .fill(c(CARD))
-        .child(el().grow(done).min_w(0.).h_full().radius(3.).fill(c(GREEN)))
+        .child(
+            el().grow(done)
+                .min_w(0.)
+                .h_full()
+                .radius(3.)
+                .fill(c(ACCENT)),
+        )
         .child(el().grow(1. - done).min_w(0.));
     let view = el()
         .key(key)
@@ -1168,7 +1359,7 @@ fn slider(
         return view;
     }
     view.focusable(true)
-        .focus_ring(2., 1., c(GREEN))
+        .focus_ring(2., 1., c(ACCENT))
         .on_step(move |s: &mut State, delta, _| {
             set(
                 s,
@@ -1207,7 +1398,7 @@ fn local_view(s: &State) -> El {
         .gap(15.)
         .child(heading(
             "Local audio",
-            "Listen to MP3 and FLAC without Spotify or mobile data.",
+            "MP3 and FLAC on this device, ready to play offline.",
         ))
         .child(
             col()
@@ -1216,6 +1407,7 @@ fn local_view(s: &State) -> El {
                 .padding(18.)
                 .radius(14.)
                 .fill(c(SIDE))
+                .linear_gradient(2.2, [(0., c(0x332520)), (1., c(SIDE))])
                 .border(1., c(LINE))
                 .on_drop_files(|s: &mut State, paths, _| {
                     s.add_local_paths(paths);
@@ -1224,8 +1416,8 @@ fn local_view(s: &State) -> El {
                         s.play_local(path.clone());
                     }
                 })
-                .child(row().child(badge("ON THIS DEVICE", GREEN)))
-                .child(label("Drop MP3 or FLAC files here", 18., 730., PRIMARY))
+                .child(kicker("IMPORT AUDIO", ACCENT))
+                .child(display("Drop MP3 or FLAC files here", 26.).max_lines(2))
                 .child(
                     row()
                         .w_full()
@@ -1245,7 +1437,7 @@ fn local_view(s: &State) -> El {
                                 .radius(8.)
                                 .fill(c(CARD))
                                 .color(c(PRIMARY))
-                                .focus_ring(2., 1., c(GREEN))
+                                .focus_ring(2., 1., c(ACCENT))
                                 .on_edit(|s: &mut State| &mut s.local_path)
                                 .on_submit(|s: &mut State, _| s.open_local_path()),
                         )
@@ -1299,7 +1491,7 @@ fn local_view(s: &State) -> El {
                         .w_full()
                         .gap(12.)
                         .center_y()
-                        .child(artwork(62., 3))
+                        .child(artwork(74., ink(&name)))
                         .child(
                         col()
                             .grow(1.)
@@ -1428,7 +1620,7 @@ fn local_view(s: &State) -> El {
     page
 }
 
-fn sources_view(s: &State) -> El {
+fn sources_view(s: &State, compact: bool) -> El {
     let source = &s.source;
     let field = |key: &'static str,
                  title: &'static str,
@@ -1446,12 +1638,12 @@ fn sources_view(s: &State) -> El {
             .radius(8.)
             .fill(c(CARD))
             .color(c(PRIMARY))
-            .focus_ring(2., 1., c(GREEN))
+            .focus_ring(2., 1., c(ACCENT))
             .on_edit(update)
     };
-    let mut panel = col().key("subsonic-settings").w_full().gap(10.).padding(16.).radius(14.)
+    let mut panel = col().key("subsonic-settings").grow(1.).min_w(0.).gap(12.).padding(20.).radius(14.)
         .fill(c(SIDE)).border(1., c(LINE))
-        .child(row().gap(8.).center_y().child(badge(if source.connected { "CONNECTED" } else { "SELF-HOSTED" }, GREEN))
+        .child(row().gap(8.).center_y().child(badge(if source.connected { "CONNECTED" } else { "SELF-HOSTED" }, ACCENT))
             .child(label("OpenSubsonic", 20., 730., PRIMARY)))
         .child(label("Works with Navidrome and other OpenSubsonic-compatible servers. MP3 and FLAC only.", 13., 500., MUTED).wrap());
     if source.connected {
@@ -1539,7 +1731,7 @@ fn sources_view(s: &State) -> El {
                     .radius(8.)
                     .fill(c(CARD))
                     .color(c(PRIMARY))
-                    .focus_ring(2., 1., c(GREEN))
+                    .focus_ring(2., 1., c(ACCENT))
                     .on_secret_edit(|s: &mut State| &mut s.source.password)
                     .on_submit(|s: &mut State, _| s.source.connect()),
             )
@@ -1563,14 +1755,30 @@ fn sources_view(s: &State) -> El {
                 |s| s.source.connect(),
             )));
     }
+    let connection = if !source.connected && !compact {
+        row().w_full().gap(16.).child(panel).child(
+            col()
+                .w(244.)
+                .center()
+                .gap(12.)
+                .padding(17.)
+                .radius(14.)
+                .fill(c(0x2a242c))
+                .child(artwork(198., 1))
+                .child(kicker("THE HOME COLLECTION", 0xd9c1ed))
+                .child(label("Listen from your server.", 14., 600., PRIMARY)),
+        )
+    } else {
+        panel.w_full()
+    };
     let mut page = col()
         .w_full()
         .gap(12.)
         .child(heading(
             "Music sources",
-            "Connect your own music server or listen to files on this device.",
+            "Bring your own collection to Rune.",
         ))
-        .child(panel);
+        .child(connection);
     if !source.status.is_empty() {
         page = page.child(
             label(source.status.clone(), 13., 540., MUTED)

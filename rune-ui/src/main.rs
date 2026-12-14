@@ -170,6 +170,27 @@ mod navigation_tests {
     }
 
     #[test]
+    fn compact_library_and_offline_navigation_remain_usable() {
+        let env = Env {
+            system_dark: true,
+            scale: 1.0,
+        };
+        let mut s = State::new();
+        s.seed();
+        let mut rt = Runtime::new(s, view::render, (740.0, 550.0), env);
+        rt.frame(0.);
+        click(&mut rt, "shelf-playlist-1");
+        assert_eq!(rt.state.page, Page::Playlist);
+        assert_eq!(rt.state.selected.as_ref().unwrap().name, "Deep Focus");
+        click(&mut rt, "local");
+        assert_eq!(rt.state.page, Page::Local);
+        assert!(rt.find("local-path").is_some());
+        click(&mut rt, "sources");
+        assert_eq!(rt.state.page, Page::Sources);
+        assert!(rt.find("source-url").is_some());
+    }
+
+    #[test]
     fn welcome_has_both_guest_handoffs() {
         let env = Env {
             system_dark: true,
