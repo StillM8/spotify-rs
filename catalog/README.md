@@ -10,6 +10,7 @@ source. These snapshots are not a marketplace checkout service or a hosted disco
 - [index.json](index.json) is the bundled sample catalog: **every title, artist and book in it
   is fictional**. It contains no third-party audio, streaming links, official artwork or
   invented industry identifiers.
+- [examples/pink-moon.json](examples/pink-moon.json) is a real, metadata-only sample. See the [source and plugin design](../docs/catalog-and-source-plugins.md).
 - [schema.json](schema.json) is the JSON Schema for version 1. The Rust loader additionally
   enforces a 2 MiB UTF-8 limit, 4096 entries, unique Rune IDs, and short, nonblank, control-free
   text. Unknown fields are rejected. Schema users should write canonical uppercase ISRC values
@@ -23,7 +24,9 @@ file path. A release can contain multiple recordings, and live versions, remaste
 or editions can warrant different identities. Use **contributor** for the person or group who
 added the metadata, not the performer and not an assertion that anybody uploaded audio. List
 performers, composers, producers, authors, and narrators in **credits** as appropriate. Include
-the primary artist/creator and release/book titles for browsing and search.
+the primary artist/creator and release/book titles for browsing and search. The optional
+**release_date** accepts YYYY, YYYY-MM, or YYYY-MM-DD; use only the precision supplied by the
+source. The optional **track_position** is a one-based order across the edition’s discs.
 
 **Cover** is optional. Its palette (0–4) and description specify an illustration drawn by Rune,
 not an actual album jacket. Rune can show a fallback sleeve when no palette is supplied. The

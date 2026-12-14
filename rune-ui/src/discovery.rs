@@ -39,6 +39,7 @@ pub struct Discovery {
     pub playlist_group: TextEdit,
     pub selected: Option<String>,
     pub group: Option<(CatalogTab, String)>,
+    album_artist_scope: Option<String>,
     pub notice: String,
     pub show_catalog_file: bool,
     pub tracking: bool,
@@ -71,6 +72,7 @@ impl Default for Discovery {
             playlist_group: TextEdit::new(""),
             selected: None,
             group: None,
+            album_artist_scope: None,
             notice,
             show_catalog_file: false,
             tracking: false,
@@ -165,6 +167,7 @@ impl Discovery {
     pub fn tab(&mut self, tab: CatalogTab) {
         self.tab = tab;
         self.group = None;
+        self.album_artist_scope = None;
         self.selected = None;
         self.confirm_clear = false;
         self.notice.clear();
@@ -181,6 +184,13 @@ impl Discovery {
         self.group = Some((kind, name));
     }
 
+    /// Album links in an artist's discography cannot pull in another artist's
+    /// similarly named album from a legacy snapshot without release IDs.
+    pub fn group_artist_album(&mut self, artist: String, album: String) {
+        self.group(CatalogTab::Albums, album);
+        self.album_artist_scope = Some(artist);
+    }
+
     pub fn entries(&self) -> Vec<&Recording> {
         self.catalog
             .search(&self.query.text)
@@ -189,6 +199,10 @@ impl Discovery {
                 self.group.as_ref().is_none_or(|(kind, name)| {
                     if *kind == CatalogTab::Albums {
                         &r.album == name
+                            && self
+                                .album_artist_scope
+                                .as_ref()
+                                .is_none_or(|a| &r.artist == a)
                     } else {
                         &r.artist == name
                     }

@@ -52,6 +52,10 @@ pub struct Recording {
     /// Release title for a song, or book/series title for an audiobook.
     pub album: String,
     pub edition: Option<String>,
+    /// The date of this edition; partial dates preserve source precision.
+    pub release_date: Option<String>,
+    /// One-based ordinal within this edition (across all discs).
+    pub track_position: Option<u16>,
     pub kind: MediaKind,
     /// Credit for this metadata entry only; never implies ownership or that audio was uploaded.
     pub contributor: String,
@@ -158,6 +162,11 @@ impl Catalog {
                 || !valid_text(&entry.album, 200)
                 || !valid_text(&entry.contributor, 100)
                 || entry.edition.as_ref().is_some_and(|v| !valid_text(v, 160))
+                || entry
+                    .release_date
+                    .as_deref()
+                    .is_some_and(|v| !valid_release_date(v))
+                || entry.track_position.is_some_and(|n| n == 0 || n > 4096)
                 || entry.credits.len() > 24
                 || entry
                     .credits
@@ -405,6 +414,33 @@ pub(crate) fn normalized_isrc(s: &str) -> Option<String> {
     }
 }
 
+fn valid_release_date(date: &str) -> bool {
+    let bytes = date.as_bytes();
+    if !matches!(bytes.len(), 4 | 7 | 10)
+        || !bytes.iter().enumerate().all(|(i, b)| {
+            if matches!(i, 4 | 7) {
+                *b == b'-'
+            } else {
+                b.is_ascii_digit()
+            }
+        })
+    {
+        return false;
+    }
+    let year: i32 = date[..4].parse().unwrap_or(0);
+    let month: u32 = if bytes.len() >= 7 {
+        date[5..7].parse().unwrap_or(0)
+    } else {
+        1
+    };
+    let day: u32 = if bytes.len() == 10 {
+        date[8..10].parse().unwrap_or(0)
+    } else {
+        1
+    };
+    year > 0 && chrono::NaiveDate::from_ymd_opt(year, month, day).is_some()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -420,6 +456,33 @@ mod tests {
             "isrc":ISRC, "credits":[{"role":"vocalist","name":"Avery"}],
             "cover":{"palette":2,"description":"Local geometric illustration"}
         }]})
+    }
+
+    #[test]
+    fn accepts_partial_release_dates_and_rejects_invalid_metadata() {
+        for date in ["1972", "1972-02", "1972-02-29"] {
+            let mut data = fixture();
+            data["entries"][0]["release_date"] = json!(date);
+            data["entries"][0]["track_position"] = json!(1);
+            let catalog = Catalog::from_json(&data.to_string()).unwrap();
+            assert_eq!(catalog.entries()[0].release_date.as_deref(), Some(date));
+            assert_eq!(catalog.entries()[0].track_position, Some(1));
+        }
+        for date in [
+            "0000",
+            "1973-02-29",
+            "1972-13",
+            "2019-01-00",
+            "1972-2",
+            "๒๐๒๖",
+        ] {
+            let mut data = fixture();
+            data["entries"][0]["release_date"] = json!(date);
+            assert!(Catalog::from_json(&data.to_string()).is_err(), "{date}");
+        }
+        let mut data = fixture();
+        data["entries"][0]["track_position"] = json!(0);
+        assert!(Catalog::from_json(&data.to_string()).is_err());
     }
 
     #[test]

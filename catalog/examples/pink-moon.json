@@ -1,0 +1,171 @@
+{
+  "version": 1,
+  "name": "Pink Moon · MusicBrainz metadata example",
+  "entries": [
+    {
+      "id": "pink-moon-1972-uk-01",
+      "title": "Pink Moon",
+      "artist": "Nick Drake",
+      "album": "Pink Moon",
+      "edition": "UK vinyl · Island Records · ILPS 9184",
+      "release_date": "1972-02-25",
+      "track_position": 1,
+      "kind": "music",
+      "contributor": "MusicBrainz contributors",
+      "cover": {
+        "palette": 2,
+        "description": "Rune placeholder illustration, not original album art"
+      }
+    },
+    {
+      "id": "pink-moon-1972-uk-02",
+      "title": "Place to Be",
+      "artist": "Nick Drake",
+      "album": "Pink Moon",
+      "edition": "UK vinyl · Island Records · ILPS 9184",
+      "release_date": "1972-02-25",
+      "track_position": 2,
+      "kind": "music",
+      "contributor": "MusicBrainz contributors",
+      "cover": {
+        "palette": 2,
+        "description": "Rune placeholder illustration, not original album art"
+      }
+    },
+    {
+      "id": "pink-moon-1972-uk-03",
+      "title": "Road",
+      "artist": "Nick Drake",
+      "album": "Pink Moon",
+      "edition": "UK vinyl · Island Records · ILPS 9184",
+      "release_date": "1972-02-25",
+      "track_position": 3,
+      "kind": "music",
+      "contributor": "MusicBrainz contributors",
+      "cover": {
+        "palette": 2,
+        "description": "Rune placeholder illustration, not original album art"
+      }
+    },
+    {
+      "id": "pink-moon-1972-uk-04",
+      "title": "Which Will",
+      "artist": "Nick Drake",
+      "album": "Pink Moon",
+      "edition": "UK vinyl · Island Records · ILPS 9184",
+      "release_date": "1972-02-25",
+      "track_position": 4,
+      "kind": "music",
+      "contributor": "MusicBrainz contributors",
+      "cover": {
+        "palette": 2,
+        "description": "Rune placeholder illustration, not original album art"
+      }
+    },
+    {
+      "id": "pink-moon-1972-uk-05",
+      "title": "Horn",
+      "artist": "Nick Drake",
+      "album": "Pink Moon",
+      "edition": "UK vinyl · Island Records · ILPS 9184",
+      "release_date": "1972-02-25",
+      "track_position": 5,
+      "kind": "music",
+      "contributor": "MusicBrainz contributors",
+      "cover": {
+        "palette": 2,
+        "description": "Rune placeholder illustration, not original album art"
+      }
+    },
+    {
+      "id": "pink-moon-1972-uk-06",
+      "title": "Things Behind the Sun",
+      "artist": "Nick Drake",
+      "album": "Pink Moon",
+      "edition": "UK vinyl · Island Records · ILPS 9184",
+      "release_date": "1972-02-25",
+      "track_position": 6,
+      "kind": "music",
+      "contributor": "MusicBrainz contributors",
+      "cover": {
+        "palette": 2,
+        "description": "Rune placeholder illustration, not original album art"
+      }
+    },
+    {
+      "id": "pink-moon-1972-uk-07",
+      "title": "Know",
+      "artist": "Nick Drake",
+      "album": "Pink Moon",
+      "edition": "UK vinyl · Island Records · ILPS 9184",
+      "release_date": "1972-02-25",
+      "track_position": 7,
+      "kind": "music",
+      "contributor": "MusicBrainz contributors",
+      "cover": {
+        "palette": 2,
+        "description": "Rune placeholder illustration, not original album art"
+      }
+    },
+    {
+      "id": "pink-moon-1972-uk-08",
+      "title": "Parasite",
+      "artist": "Nick Drake",
+      "album": "Pink Moon",
+      "edition": "UK vinyl · Island Records · ILPS 9184",
+      "release_date": "1972-02-25",
+      "track_position": 8,
+      "kind": "music",
+      "contributor": "MusicBrainz contributors",
+      "cover": {
+        "palette": 2,
+        "description": "Rune placeholder illustration, not original album art"
+      }
+    },
+    {
+      "id": "pink-moon-1972-uk-09",
+      "title": "Free Ride",
+      "artist": "Nick Drake",
+      "album": "Pink Moon",
+      "edition": "UK vinyl · Island Records · ILPS 9184",
+      "release_date": "1972-02-25",
+      "track_position": 9,
+      "kind": "music",
+      "contributor": "MusicBrainz contributors",
+      "cover": {
+        "palette": 2,
+        "description": "Rune placeholder illustration, not original album art"
+      }
+    },
+    {
+      "id": "pink-moon-1972-uk-10",
+      "title": "Harvest Breed",
+      "artist": "Nick Drake",
+      "album": "Pink Moon",
+      "edition": "UK vinyl · Island Records · ILPS 9184",
+      "release_date": "1972-02-25",
+      "track_position": 10,
+      "kind": "music",
+      "contributor": "MusicBrainz contributors",
+      "cover": {
+        "palette": 2,
+        "description": "Rune placeholder illustration, not original album art"
+      }
+    },
+    {
+      "id": "pink-moon-1972-uk-11",
+      "title": "From the Morning",
+      "artist": "Nick Drake",
+      "album": "Pink Moon",
+      "edition": "UK vinyl · Island Records · ILPS 9184",
+      "release_date": "1972-02-25",
+      "track_position": 11,
+      "kind": "music",
+      "contributor": "MusicBrainz contributors",
+      "cover": {
+        "palette": 2,
+        "description": "Rune placeholder illustration, not original album art"
+      }
+    }
+  ]
+}

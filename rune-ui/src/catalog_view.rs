@@ -207,21 +207,16 @@ pub fn catalog(s: &State, compact: bool) -> El {
                 }
             }
             if let Some((_, group)) = &d.group {
-                content = content.child(
-                    row()
-                        .w_full()
-                        .center_y()
-                        .gap(9.)
-                        .child(
-                            label(group, 13., 680., PRIMARY)
-                                .grow(1.)
-                                .min_w(0.)
-                                .truncate_fade(),
-                        )
-                        .child(button("catalog-clear-group", "Show all", false, |s| {
-                            s.discovery.group = None
-                        })),
-                );
+                content = content.child(group_header(s, group));
+                if d.group.as_ref().is_some_and(|(t, _)| *t == Tab::Albums) && d.selected.is_none()
+                {
+                    return content.child(album_tracklist(s));
+                }
+                if d.group.as_ref().is_some_and(|(t, _)| *t == Tab::Artists) {
+                    content = content
+                        .child(discography(s, group))
+                        .child(kicker("RECORDINGS", MUTED));
+                }
             }
             content.child(recordings(s, compact))
         }
@@ -263,6 +258,164 @@ fn sleeve(s: &State, r: &Recording, size: f32) -> El {
         || artwork(size, palette),
         |path| local_sleeve(s, path, size, palette),
     )
+}
+
+fn group_header(s: &State, name: &str) -> El {
+    let is_album = s
+        .discovery
+        .group
+        .as_ref()
+        .is_some_and(|(tab, _)| *tab == Tab::Albums);
+    let entries = s.discovery.entries();
+    let Some(first) = entries.first() else {
+        return el();
+    };
+    let subtitle = if is_album {
+        let shared_date = first.release_date.as_deref().filter(|d| {
+            entries
+                .iter()
+                .all(|e| e.release_date.as_deref() == Some(*d))
+        });
+        let artist = if entries.iter().all(|e| e.artist == first.artist) {
+            first.artist.as_str()
+        } else {
+            "Various artists"
+        };
+        match shared_date {
+            Some(date) => format!("{artist}  ·  {date}  ·  {} tracks", entries.len()),
+            None => format!("{artist}  ·  {} tracks", entries.len()),
+        }
+    } else {
+        let albums = entries
+            .iter()
+            .map(|r| r.album.as_str())
+            .collect::<std::collections::BTreeSet<_>>();
+        format!("{} releases  ·  {} recordings", albums.len(), entries.len())
+    };
+    let edition = first
+        .edition
+        .as_deref()
+        .filter(|e| is_album && entries.iter().all(|r| r.edition.as_deref() == Some(*e)));
+    let subtitle = edition.map_or(subtitle.clone(), |e| format!("{subtitle}  ·  {e}"));
+    row()
+        .w_full()
+        .center_y()
+        .gap(12.)
+        .padding(11.)
+        .radius(12.)
+        .fill(c(SIDE))
+        .child(sleeve(s, first, 65.))
+        .child(
+            col()
+                .grow(1.)
+                .min_w(0.)
+                .gap(3.)
+                .child(kicker(if is_album { "ALBUM" } else { "ARTIST" }, ACCENT))
+                .child(display(name, 27.).max_lines(2))
+                .child(label(subtitle, 12., 560., MUTED).wrap()),
+        )
+        .child(button("catalog-clear-group", "Back", false, move |s| {
+            s.discovery
+                .tab(if is_album { Tab::Albums } else { Tab::Artists })
+        }))
+}
+
+fn discography(s: &State, artist: &str) -> El {
+    let mut by_album: BTreeMap<&str, Vec<&Recording>> = BTreeMap::new();
+    for r in s.discovery.entries() {
+        by_album.entry(&r.album).or_default().push(r);
+    }
+    let mut panel = col().w_full().gap(6.).child(kicker("DISCOGRAPHY", MUTED));
+    for (i, (album, tracks)) in by_album.into_iter().take(48).enumerate() {
+        let r = tracks[0];
+        let artist = artist.to_owned();
+        let album = album.to_owned();
+        let date = r
+            .release_date
+            .as_deref()
+            .filter(|d| tracks.iter().all(|e| e.release_date.as_deref() == Some(*d)));
+        let detail = match date {
+            Some(date) => format!("{date} · {} tracks", tracks.len()),
+            None => format!("{} tracks", tracks.len()),
+        };
+        panel = panel.child(feedback(
+            row()
+                .w_full()
+                .center_y()
+                .radius(9.)
+                .padding(8.)
+                .gap(9.)
+                .key(format!("catalog-discography-{i}"))
+                .role("button")
+                .label(&album)
+                .focusable(true)
+                .fill(c(SIDE))
+                .hover(c(HOVER))
+                .child(sleeve(s, r, 38.))
+                .child(
+                    col()
+                        .grow(1.)
+                        .min_w(0.)
+                        .child(label(&album, 14., 690., PRIMARY).truncate_fade())
+                        .child(label(detail, 11., 510., MUTED).truncate_fade()),
+                )
+                .child(label("Tracklist", 11., 580., ACCENT))
+                .on_press(move |s: &mut State| {
+                    s.discovery
+                        .group_artist_album(artist.clone(), album.clone())
+                }),
+        ));
+    }
+    panel
+}
+
+fn album_tracklist(s: &State) -> El {
+    let mut entries = s.discovery.entries();
+    if let Some(first) = entries.first()
+        && entries
+            .iter()
+            .all(|r| r.edition == first.edition && r.release_date == first.release_date)
+    {
+        entries.sort_by_key(|r| r.track_position.unwrap_or(u16::MAX));
+    }
+    let mut list = col().w_full().gap(4.).child(kicker("TRACKLIST", MUTED));
+    for r in entries.iter().take(48) {
+        let id = r.id.clone();
+        let number = r.track_position.map_or("·".into(), |n| n.to_string());
+        list = list.child(feedback(
+            row()
+                .key(format!("catalog-record-{id}"))
+                .role("button")
+                .label(format!("{} by {}", r.title, r.artist))
+                .focusable(true)
+                .w_full()
+                .center_y()
+                .gap(10.)
+                .padding(9.)
+                .radius(8.)
+                .fill(c(SIDE))
+                .hover(c(HOVER))
+                .child(label(number, 11., 600., MUTED).w(25.))
+                .child(
+                    col()
+                        .grow(1.)
+                        .min_w(0.)
+                        .child(label(&r.title, 14., 680., PRIMARY).truncate_fade())
+                        .child(label(&r.artist, 11., 520., MUTED).truncate_fade()),
+                )
+                .child(label("Details", 11., 560., ACCENT))
+                .on_press(move |s: &mut State| s.choose_catalog(id.clone())),
+        ));
+    }
+    if entries.len() > 48 {
+        list = list.child(label(
+            "Showing the first 48 tracks. Search to narrow the list.",
+            11.,
+            500.,
+            MUTED,
+        ));
+    }
+    list
 }
 
 fn recordings(s: &State, compact: bool) -> El {
@@ -474,6 +627,9 @@ fn record_detail(s: &State, r: &Recording) -> El {
             )
             .wrap(),
         );
+    if let Some(date) = &r.release_date {
+        meta = meta.child(label(format!("Released {date}"), 11., 530., MUTED).wrap());
+    }
     if let Some(edition) = &r.edition {
         meta = meta.child(label(edition, 11., 530., MUTED).wrap());
     }
