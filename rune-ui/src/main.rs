@@ -6,6 +6,7 @@ mod config;
 mod control_api;
 mod discovery;
 mod library;
+mod library_rail;
 mod listening;
 mod local_audio;
 mod local_cover;
@@ -102,6 +103,12 @@ fn main() {
             }),
             ("settings", |s| {
                 s.demo = true;
+                s.navigate(state::Page::Settings);
+            }),
+            ("settings-crossfade", |s| {
+                s.demo = true;
+                s.preferences.crossfade_seconds = 5;
+                s.settings_tab = settings_view::SettingsTab::Playback;
                 s.navigate(state::Page::Settings);
             }),
             ("settings-es", |s| {
@@ -493,6 +500,24 @@ mod navigation_tests {
         assert_eq!(rt.state.page, Page::Settings);
         click(&mut rt, "settings-tab-playback");
         assert!(rt.find("settings-tab-display").is_some());
+    }
+
+    #[test]
+    fn crossfade_is_adjustable_in_settings_and_can_be_turned_off() {
+        let env = Env {
+            system_dark: true,
+            scale: 1.0,
+        };
+        let mut s = State::new();
+        s.demo = true;
+        s.navigate(Page::Settings);
+        s.settings_tab = settings_view::SettingsTab::Playback;
+        let mut rt = Runtime::new(s, view::render, (1140.0, 760.0), env);
+        rt.frame(0.);
+        click(&mut rt, "settings-crossfade");
+        assert_eq!(rt.state.preferences.crossfade_seconds, 6);
+        click(&mut rt, "settings-crossfade-off");
+        assert_eq!(rt.state.preferences.crossfade_seconds, 0);
     }
 
     #[test]

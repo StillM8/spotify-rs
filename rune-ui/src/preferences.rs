@@ -11,6 +11,7 @@ use url::Url;
 const VERSION: u32 = 1;
 const FILE: &str = "preferences.json";
 const MAX_FILE_BYTES: usize = 16 * 1024;
+pub const MAX_CROSSFADE_SECONDS: u8 = 12;
 pub const ZOOM_STEPS: [u8; 4] = [85, 100, 115, 130];
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -103,6 +104,7 @@ impl WindowMode {
 pub struct Preferences {
     pub language: Language,
     pub autoplay: bool,
+    pub crossfade_seconds: u8,
     pub shuffle_on_library: bool,
     pub bitrate: Bitrate,
     pub equalizer: EqualizerPreset,
@@ -120,6 +122,7 @@ impl Default for Preferences {
         Self {
             language: Language::English,
             autoplay: true,
+            crossfade_seconds: 0,
             shuffle_on_library: false,
             bitrate: Bitrate::Auto,
             equalizer: EqualizerPreset::Flat,
@@ -201,6 +204,9 @@ impl Preferences {
     }
 
     fn normalize(&mut self) -> Result<(), String> {
+        if self.crossfade_seconds > MAX_CROSSFADE_SECONDS {
+            return Err("The saved crossfade length is unsupported.".into());
+        }
         if !ZOOM_STEPS.contains(&self.zoom_percent) {
             return Err("The saved interface zoom is unsupported.".into());
         }
@@ -264,6 +270,27 @@ mod tests {
     use super::*;
 
     #[test]
+    fn legacy_profiles_keep_crossfade_off_and_range_is_bounded() {
+        let previous: Preferences = serde_json::from_str(r#"{"autoplay":false}"#).unwrap();
+        assert!(!previous.autoplay);
+        assert_eq!(previous.crossfade_seconds, 0);
+        let temp = tempfile::tempdir().unwrap();
+        let mut preferences = previous;
+        preferences.crossfade_seconds = 5;
+        preferences.save_in(temp.path()).unwrap();
+        assert_eq!(
+            Preferences::load_in(temp.path()).unwrap().crossfade_seconds,
+            5
+        );
+        preferences.crossfade_seconds = 13;
+        assert!(preferences.save_in(temp.path()).is_err());
+        assert_eq!(
+            Preferences::load_in(temp.path()).unwrap().crossfade_seconds,
+            5
+        );
+    }
+
+    #[test]
     fn defaults_and_profile_isolation() {
         let dir = tempfile::tempdir().unwrap();
         let one = dir.path().join("one");
@@ -272,6 +299,7 @@ mod tests {
         let wanted = Preferences {
             language: Language::Spanish,
             autoplay: false,
+            crossfade_seconds: 7,
             shuffle_on_library: true,
             bitrate: Bitrate::VeryHigh,
             equalizer: EqualizerPreset::Vocal,

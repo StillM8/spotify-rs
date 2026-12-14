@@ -40,11 +40,26 @@ to these services, only the search text you choose to submit.
 | Area | What it changes |
 | --- | --- |
 | Display | English or Spanish for navigation, profiles, search, and Settings; cover shelf or list for playlists; 85–130% interface zoom; reduced artwork motion. Imported titles and credits are not translated. |
-| Playback | Local library autoplay, initial local shuffle, live Flat/Warm/Bright/Vocal EQ, and optional FLAC bypass of Rune's EQ. The bypass does not promise that your OS or output device is bit-perfect. |
+| Playback | Local library autoplay, initial local shuffle, adjustable local crossfade, live Flat/Warm/Bright/Vocal EQ, and optional FLAC bypass of Rune's EQ. The bypass does not promise that your OS or output device is bit-perfect. |
 | Spotify quality | 96/160/320 kbps presets for the next native Premium player startup. Auto uses the default, not an adaptive stream. Rune does not offer Spotify Lossless, Spotify Canvas, or video playback. |
 | Privacy & storage | The current profile's library/download usage, private listening controls, and portable profile cards. |
 | Connection | A direct connection by default, or an explicitly configured HTTPS proxy origin for your OpenSubsonic HTTPS source. No proxy credentials are stored; reconnect after changing it. Loopback HTTP test sources stay direct. |
 | Startup & window | Start on Home, Local audio, or Catalog, and select a compact, standard, or wide window for the next launch. The OS can clamp window size. |
+
+## Browse Your Library and tune transitions
+
+**Your Library** has Playlist and Artist filters, search within the list, Recents and A–Z sorting,
+and per-profile pins. Open a row, use the play action on supported covers, or use the row’s actions
+menu to pin and unpin. The expand control gives the rail more room when the window can fit it.
+**Create** opens Rune’s portable playlist list; it does not create a playlist on Spotify. Catalog
+artists and individually pinned Spotify artist bookmarks are distinct from followed artists.
+
+Set **Settings → Playback → Crossfade** from **Off** to **12 seconds**. Five seconds is a useful
+starting point. This blends consecutive files in Rune’s saved local library, including when shuffled.
+For very short tracks Rune uses a shorter overlap. With Crossfade off, normal autoplay still advances
+when enabled. Unreadable bookmarks are skipped in queue order; no genre weighting is used. Repeat One
+restarts the same track without blending it with itself. Spotify and individual OpenSubsonic streams
+are not crossfaded.
 
 ## Let someone view your profile
 

@@ -1,15 +1,20 @@
 use crate::{
     discovery::CatalogTab,
     preferences::{
-        Bitrate, EqualizerPreset, Language, LibraryDisplay, Preferences, StartupPage, WindowMode,
-        ZOOM_STEPS,
+        Bitrate, EqualizerPreset, Language, LibraryDisplay, MAX_CROSSFADE_SECONDS, Preferences,
+        StartupPage, WindowMode, ZOOM_STEPS,
     },
     state::{Page, State},
-    view::{
-        ACCENT, CARD, LINE, MUTED, PRIMARY, SIDE, artwork, badge, button, c, display, kicker, label,
-    },
+    view::{c, label},
 };
 use rune::{El, TextEdit, TextStyle, col, el, row, text_input};
+
+const WHITE: u32 = 0xf4f4f3;
+const COPY: u32 = 0xa7a7a9;
+const BORDER: u32 = 0x353537;
+const FIELD: u32 = 0x222224;
+const HOVER: u32 = 0x353537;
+const INK: u32 = 0x171719;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum SettingsTab {
@@ -43,134 +48,196 @@ impl SettingsTab {
     }
 }
 
-pub fn render(s: &State) -> El {
+pub fn render(s: &State, width: f32) -> El {
+    use SettingsTab::*;
     let l = s.preferences.language;
+    let narrow = width < 470.;
     let tabs = |items: &[SettingsTab]| {
-        let mut tabs = row().w_full().center_y().gap(7.);
+        let mut nav = row().w_full().h(34.).center_y().gap(4.);
         for &tab in items {
-            tabs = tabs.child(button(
-                format!("settings-tab-{}", tab.key()),
-                tab.label(l),
-                s.settings_tab == tab,
-                move |s| {
-                    s.settings_tab = tab;
-                    s.preferences_status.clear();
-                },
-            ));
+            let active = tab == s.settings_tab;
+            let title = tab.label(l);
+            nav = nav.child(
+                col()
+                    .key(format!("settings-tab-{}", tab.key()))
+                    .role("button")
+                    .label(title)
+                    .focusable(true)
+                    .focus_ring(1., 1., c(WHITE))
+                    .h(34.)
+                    .px(if narrow { 8. } else { 11. })
+                    .gap(4.)
+                    .center()
+                    .hover(c(FIELD))
+                    .radius(4.)
+                    .child(label(
+                        title,
+                        13.,
+                        if active { 700. } else { 560. },
+                        if active { WHITE } else { COPY },
+                    ))
+                    .child(
+                        el().w_full()
+                            .h(2.)
+                            .fill(c(WHITE).alpha(if active { 1. } else { 0. })),
+                    )
+                    .on_press(move |s: &mut State| {
+                        s.settings_tab = tab;
+                        s.preferences_status.clear();
+                        s.scrub = None;
+                    }),
+            );
         }
-        tabs
+        nav
     };
-    let mut page = col()
-        .key("settings-page")
-        .w_full()
-        .gap(13.)
-        .child(
-            row()
-                .w_full()
-                .center_y()
-                .gap(13.)
-                .padding(17.)
-                .radius(15.)
-                .fill(c(0x322832))
-                .linear_gradient(2.05, [(0., c(0x462b39)), (0.82, c(0x282432))])
-                .border(1., c(0xbd7596).alpha(0.27))
-                .child(
-                    col()
-                        .grow(1.)
-                        .min_w(0.)
-                        .gap(5.)
-                        .child(kicker(l.tr("MAKE IT YOURS", "HAZLO TUYO"), ACCENT))
-                        .child(display(l.tr("Settings", "Ajustes"), 37.))
-                        .child(
-                            label(
-                                l.tr(
-                                    "Make Rune look and play the way you like.",
-                                    "Ajusta el aspecto y el sonido de Rune a tu gusto.",
-                                ),
-                                13.,
-                                520.,
-                                PRIMARY,
-                            )
-                            .wrap(),
-                        ),
+    let mut page = col().key("settings-page").w_full().gap(10.).child(
+        row()
+            .w_full()
+            .center_y()
+            .gap(14.)
+            .child(
+                label(
+                    l.tr("Settings", "Ajustes"),
+                    if narrow { 25. } else { 29. },
+                    770.,
+                    WHITE,
                 )
-                .child(artwork(57., 1)),
-        )
-        .child(tabs(&[
-            SettingsTab::Display,
-            SettingsTab::Playback,
-            SettingsTab::Privacy,
-        ]))
-        .child(tabs(&[SettingsTab::Connection, SettingsTab::Startup]));
+                .grow(1.)
+                .min_w(0.),
+            )
+            .child(label(&s.profiles.active().name, 12., 580., COPY).truncate_fade()),
+    );
+    page = if narrow {
+        page.child(tabs(&[Display, Playback, Privacy]))
+            .child(tabs(&[Connection, Startup]))
+    } else {
+        page.child(tabs(&[Display, Playback, Privacy, Connection, Startup]))
+    };
+    page = page.child(el().w_full().h(1.).fill(c(BORDER)));
     if !s.preferences_status.is_empty() {
         page = page.child(
-            label(&s.preferences_status, 12., 575., ACCENT)
+            label(&s.preferences_status, 12., 575., COPY)
                 .key("preferences-status")
                 .wrap(),
         );
     }
     page.child(match s.settings_tab {
-        SettingsTab::Display => display_panel(s),
-        SettingsTab::Playback => playback_panel(s),
-        SettingsTab::Privacy => privacy_panel(s),
-        SettingsTab::Connection => connection_panel(s),
-        SettingsTab::Startup => startup_panel(s),
+        Display => display(s, width),
+        Playback => playback(s, width),
+        Privacy => privacy(s, width),
+        Connection => connection(s, width),
+        Startup => startup(s, width),
     })
 }
 
-fn section(title: &str, detail: &str, key: &'static str) -> El {
-    col()
-        .key(key)
-        .w_full()
-        .gap(10.)
-        .child(display(title, 25.).max_lines(2))
-        .child(label(detail, 12., 500., MUTED).wrap())
+fn panel(key: &'static str) -> El {
+    col().key(key).w_full().gap(0.)
 }
 
-fn group(title: &str, detail: &str) -> El {
-    col()
+fn section(title: &str) -> El {
+    label(title, 17., 720., WHITE)
         .w_full()
-        .padding(12.)
-        .gap(8.)
-        .radius(10.)
-        .fill(c(SIDE))
-        .border(1., c(LINE))
-        .child(label(title, 14., 660., PRIMARY).wrap())
-        .child(label(detail, 12., 496., MUTED).wrap())
+        .pt(11.)
+        .pb(4.)
+        .wrap()
 }
 
-fn toggle(l: Language, key: &'static str, current: bool, update: fn(&mut Preferences, bool)) -> El {
+fn setting(width: f32, title: &str, description: &str, right: El) -> El {
+    let mut names = col()
+        .grow(1.)
+        .min_w(0.)
+        .gap(2.)
+        .child(label(title, 14., 635., WHITE).wrap());
+    if !description.is_empty() {
+        names = names.child(label(description, 12., 490., COPY).wrap());
+    }
+    let layout = if width >= 590. {
+        row().w_full().center_y().gap(17.).child(names).child(right)
+    } else {
+        col()
+            .w_full()
+            .gap(8.)
+            .child(names)
+            .child(row().w_full().child(right))
+    };
+    layout.py(11.).border_sides([0., 0., 1., 0.], c(BORDER))
+}
+
+fn note(value: &str) -> El {
+    label(value, 12., 470., COPY).w_full().py(8.).wrap()
+}
+
+fn control(
+    key: impl Into<String>,
+    title: &'static str,
+    selected: bool,
+    click: impl Fn(&mut State) + 'static,
+) -> El {
+    el().key(key.into())
+        .role("button")
+        .label(title)
+        .focusable(true)
+        .focus_ring(2., 1., c(WHITE))
+        .h(30.)
+        .px(9.)
+        .center()
+        .radius(6.)
+        .fill(c(if selected { WHITE } else { FIELD }))
+        .hover(c(if selected { 0xdcdcdc } else { HOVER }))
+        .press_scale(0.975)
+        .child(label(title, 12., 620., if selected { INK } else { WHITE }))
+        .on_press(click)
+}
+
+fn switch(l: Language, key: &'static str, current: bool, change: fn(&mut Preferences, bool)) -> El {
+    let state = if current {
+        l.tr("On", "Sí")
+    } else {
+        l.tr("Off", "No")
+    };
+    let action = if current {
+        l.tr("Switch off", "Desactivar")
+    } else {
+        l.tr("Switch on", "Activar")
+    };
     row()
-        .gap(8.)
-        .child(button(
-            format!("{key}-on"),
-            l.tr("On", "Sí"),
-            current,
-            move |s| {
-                update(&mut s.preferences, true);
-                s.save_preferences();
-            },
-        ))
-        .child(button(
-            format!("{key}-off"),
-            l.tr("Off", "No"),
-            !current,
-            move |s| {
-                update(&mut s.preferences, false);
-                s.save_preferences();
-            },
-        ))
+        .key(format!("{key}-{}", if current { "off" } else { "on" }))
+        .role("button")
+        .label(action)
+        .focusable(true)
+        .focus_ring(2., 1., c(WHITE))
+        .h(30.)
+        .gap(7.)
+        .center_y()
+        .px(1.)
+        .radius(6.)
+        .child(label(state, 12., 600., if current { WHITE } else { COPY }))
+        .child(
+            el().size(36., 20.)
+                .radius(10.)
+                .fill(c(if current { WHITE } else { HOVER }))
+                .child(
+                    el().size(14., 14.)
+                        .radius(7.)
+                        .absolute(if current { 19. } else { 3. }, 3.)
+                        .fill(c(if current { INK } else { 0xd3d3d4 })),
+                ),
+        )
+        .on_press(move |s: &mut State| {
+            change(&mut s.preferences, !current);
+            s.save_preferences();
+        })
 }
 
-fn choose<T: Copy + PartialEq + 'static>(
+fn segmented<T: Copy + PartialEq + 'static>(
     prefix: &'static str,
     current: T,
     options: &[(&'static str, &'static str, T)],
     update: fn(&mut Preferences, T),
 ) -> El {
-    let mut controls = row().w_full().center_y().gap(7.);
+    let mut controls = row().gap(3.).padding(2.).radius(8.).fill(c(FIELD));
     for &(id, title, value) in options {
-        controls = controls.child(button(
+        controls = controls.child(control(
             format!("{prefix}-{id}"),
             title,
             current == value,
@@ -183,15 +250,14 @@ fn choose<T: Copy + PartialEq + 'static>(
     controls
 }
 
-fn display_panel(s: &State) -> El {
+fn display(s: &State, width: f32) -> El {
     let p = &s.preferences;
     let l = p.language;
-    let zoom = ["85%", "100%", "115%", "130%"];
-    let mut zoom_controls = row().w_full().gap(6.);
-    for (id, pct) in ZOOM_STEPS.iter().copied().enumerate() {
-        zoom_controls = zoom_controls.child(button(
+    let mut zoom = row().gap(4.);
+    for (name, pct) in ["85%", "100%", "115%", "130%"].into_iter().zip(ZOOM_STEPS) {
+        zoom = zoom.child(control(
             format!("settings-zoom-{pct}"),
-            zoom[id],
+            name,
             p.zoom_percent == pct,
             move |s| {
                 s.preferences.zoom_percent = pct;
@@ -199,176 +265,172 @@ fn display_panel(s: &State) -> El {
             },
         ));
     }
-    section(
-        l.tr("Language & display", "Idioma y pantalla"),
-        l.tr("The interface on this device.", "La interfaz en este dispositivo."),
-        "settings-display-panel",
-    )
-    .child(
-        group(
-            l.tr("Interface language", "Idioma de la interfaz"),
+    panel("settings-display-panel")
+        .child(section(l.tr("Appearance", "Apariencia")))
+        .child(setting(
+            width,
+            l.tr("Language", "Idioma"),
             l.tr(
-                "Changes Rune’s controls. Titles, credits, and server content stay in their original language.",
-                "Cambia los controles de Rune. Los títulos, créditos y el contenido del servidor conservan su idioma original.",
+                "Changes Rune’s controls and navigation.",
+                "Cambia los controles y la navegación de Rune.",
             ),
-        )
-        .child(choose(
-            "settings-language",
-            p.language,
-            &[
-                ("en", "English", Language::English),
-                ("es", "Español", Language::Spanish),
-            ],
-            |p, v| p.language = v,
-        )),
-    )
-    .child(
-        group(
-            l.tr("Library layout", "Vista de biblioteca"),
+            segmented(
+                "settings-language",
+                p.language,
+                &[
+                    ("en", "English", Language::English),
+                    ("es", "Español", Language::Spanish),
+                ],
+                |p, v| p.language = v,
+            ),
+        ))
+        .child(setting(
+            width,
+            l.tr("Library view", "Vista de biblioteca"),
             l.tr(
-                "Choose a cover shelf or a compact playlist list.",
-                "Elige una galería de portadas o una lista compacta.",
+                "Choose how your playlists are laid out.",
+                "Elige cómo se muestran tus listas.",
             ),
-        )
-        .child(choose(
-            "settings-library",
-            p.library_display,
-            &[
-                ("covers", l.tr("Covers", "Portadas"), LibraryDisplay::Covers),
-                ("list", l.tr("List", "Lista"), LibraryDisplay::List),
-            ],
-            |p, v| p.library_display = v,
-        )),
-    )
-    .child(
-        group(
-            l.tr("Artwork motion", "Animación de portadas"),
+            segmented(
+                "settings-library",
+                p.library_display,
+                &[
+                    ("covers", l.tr("Covers", "Portadas"), LibraryDisplay::Covers),
+                    ("list", l.tr("List", "Lista"), LibraryDisplay::List),
+                ],
+                |p, v| p.library_display = v,
+            ),
+        ))
+        .child(setting(width, l.tr("Zoom", "Zoom"), "", zoom))
+        .child(setting(
+            width,
+            l.tr("Animate covers", "Animar portadas"),
             l.tr(
-                "Animate Rune’s cover entrances. System Reduce Motion still applies. Spotify Canvas and video covers are not supported.",
-                "Anima la entrada de las portadas de Rune. Se respeta la opción del sistema de reducir movimiento. Spotify Canvas y las portadas de vídeo no son compatibles.",
+                "Follows the system Reduce Motion preference.",
+                "Respeta la preferencia Reducir movimiento del sistema.",
             ),
-        )
-        .child(toggle(l, "settings-art", p.animated_art, |p, v| {
-            p.animated_art = v
-        })),
-    )
-    .child(
-        group(
-            l.tr("Interface zoom", "Zoom de la interfaz"),
-            l.tr(
-                "Scale text, controls, and spacing in this window.",
-                "Ajusta el tamaño del texto, los controles y el espacio en esta ventana.",
-            ),
-        )
-        .child(zoom_controls),
-    )
+            switch(l, "settings-art", p.animated_art, |p, v| p.animated_art = v),
+        ))
+        .child(note(l.tr(
+            "Spotify Canvas and video covers aren’t supported.",
+            "Spotify Canvas y las portadas de vídeo no son compatibles.",
+        )))
 }
 
-fn playback_panel(s: &State) -> El {
+const FADE_SLIDER: &str = "settings-crossfade";
+
+fn set_fade(s: &mut State, seconds: u8) {
+    s.scrub = None;
+    let seconds = seconds.min(MAX_CROSSFADE_SECONDS);
+    if s.preferences.crossfade_seconds != seconds {
+        s.preferences.crossfade_seconds = seconds;
+        s.save_preferences();
+    }
+}
+
+fn crossfade(s: &State, width: f32) -> El {
+    let display = s
+        .scrub
+        .filter(|(key, _)| *key == FADE_SLIDER)
+        .map(|(_, v)| v.min(u32::from(MAX_CROSSFADE_SECONDS)) as u8)
+        .unwrap_or(s.preferences.crossfade_seconds);
+    let range = f32::from(MAX_CROSSFADE_SECONDS);
+    let selected = f32::from(display) / range;
+    let track_width: f32 = if width < 370. { 141. } else { 182. };
+    let knob = 12.;
+    let start = knob * 0.5;
+    let progress = (track_width - knob) * selected;
+    let l = s.preferences.language;
+    row()
+        .center_y()
+        .gap(8.)
+        .child(control(
+            "settings-crossfade-off",
+            l.tr("Off", "No"),
+            display == 0,
+            |s| set_fade(s, 0),
+        ))
+        .child(
+            el().key(FADE_SLIDER)
+                .role("slider")
+                .label(l.tr("Crossfade seconds", "Segundos de fundido"))
+                .range_value(f64::from(display), 0., f64::from(MAX_CROSSFADE_SECONDS))
+                .range_step(1.)
+                .size(track_width, 34.)
+                .focusable(true)
+                .radius(5.)
+                .focus_ring(2., 1., c(WHITE))
+                .child(
+                    el().absolute(start, 15.)
+                        .size(track_width - knob, 4.)
+                        .radius(2.)
+                        .fill(c(HOVER)),
+                )
+                .child(
+                    el().absolute(start, 15.)
+                        .size(progress, 4.)
+                        .radius(2.)
+                        .fill(c(WHITE)),
+                )
+                .child(
+                    el().absolute(progress, 11.)
+                        .size(knob, knob)
+                        .radius(6.)
+                        .fill(c(WHITE)),
+                )
+                .on_step(move |s: &mut State, delta, _| {
+                    let next = (i32::from(display) + delta)
+                        .clamp(0, i32::from(MAX_CROSSFADE_SECONDS))
+                        as u8;
+                    set_fade(s, next);
+                })
+                .on_drag(move |s: &mut State, drag, _| {
+                    let part = ((drag.x - start) / (drag.w - knob).max(1.)).clamp(0., 1.);
+                    let choice = (part * range).round() as u8;
+                    match drag.phase {
+                        rune::Phase::Up if drag.cancelled() => s.scrub = None,
+                        rune::Phase::Up => set_fade(s, choice),
+                        _ => s.scrub = Some((FADE_SLIDER, u32::from(choice))),
+                    }
+                }),
+        )
+        .child(
+            label(format!("{display} s"), 12., 660., WHITE)
+                .key("settings-crossfade-value")
+                .w(32.),
+        )
+}
+
+fn playback(s: &State, width: f32) -> El {
     let p = &s.preferences;
     let l = p.language;
-    section(
-        l.tr("Playback & quality", "Reproducción y calidad"),
-        l.tr(
-            "Separate controls for your own audio and native Spotify playback.",
-            "Controles independientes para tus archivos y la reproducción nativa de Spotify.",
-        ),
-        "settings-playback-panel",
-    )
-    .child(
-        group(
-            l.tr("Autoplay local library", "Reproducción automática local"),
-            l.tr(
-                "Continue to the next saved local track when one finishes. Repeat can still override this.",
-                "Continúa con la siguiente pista local guardada al terminar. El modo de repetición tiene prioridad.",
-            ),
-        )
-        .child(toggle(l, "settings-autoplay", p.autoplay, |p, v| p.autoplay = v)),
-    )
-    .child(
-        group(
-            l.tr("Start local library shuffled", "Iniciar biblioteca en aleatorio"),
-            l.tr(
-                "Shuffle the local library by default when a new profile session starts. Orbit can still change shuffle while playing.",
-                "Activa el orden aleatorio al iniciar una nueva sesión del perfil. Puedes cambiarlo en Orbit durante la reproducción.",
-            ),
-        )
-        .child(toggle(
-            l,
-            "settings-shuffle",
-            p.shuffle_on_library,
-            |p, v| p.shuffle_on_library = v,
-        )),
-    )
-    .child(
-        group(
-            l.tr("Spotify bitrate", "Tasa de bits de Spotify"),
-            l.tr(
-                "Applies the next time the native Spotify Premium player starts. Auto uses 160 kbps; it is not adaptive. Spotify Free in your browser and your own files are unchanged.",
-                "Se aplica la próxima vez que inicies el reproductor nativo de Spotify Premium. Auto usa 160 kbps y no es adaptativo. No cambia Spotify Free en el navegador ni tus propios archivos.",
-            ),
-        )
-        .child(choose(
-            "settings-bitrate",
-            p.bitrate,
-            &[
-                ("auto", l.tr("Auto", "Auto"), Bitrate::Auto),
-                ("normal", "96 kbps", Bitrate::Normal),
-            ],
-            |p, v| p.bitrate = v,
-        ))
-        .child(choose(
-            "settings-bitrate",
-            p.bitrate,
-            &[
-                ("high", "160 kbps", Bitrate::High),
-                ("very-high", "320 kbps", Bitrate::VeryHigh),
-            ],
-            |p, v| p.bitrate = v,
-        )),
-    )
-    .child(
-        group(
-            l.tr("Local equalizer", "Ecualizador local"),
-            l.tr(
-                "Shape local and buffered server audio. Native Spotify and browser playback are unaffected.",
-                "Ajusta el sonido de archivos locales y pistas del servidor ya cargadas. No afecta a Spotify ni al navegador.",
-            ),
-        )
-        .child(choose(
-            "settings-equalizer",
-            p.equalizer,
-            &[
+    panel("settings-playback-panel").child(section(l.tr("Local playback", "Reproducción local")))
+        .child(setting(width, l.tr("Crossfade", "Fundido entre pistas"),
+            l.tr("Fade into the next saved track before this one ends.", "Mezcla la siguiente pista guardada antes de que termine esta."), crossfade(s, width)))
+        .child(setting(width, l.tr("Autoplay", "Reproducción automática"),
+            l.tr("Continue to the next saved track, including when shuffled.", "Continúa con la siguiente pista guardada, incluso en aleatorio."),
+            switch(l, "settings-autoplay", p.autoplay, |p, v| p.autoplay = v)))
+        .child(setting(width, l.tr("Shuffle by default", "Aleatorio al iniciar"),
+            l.tr("Start this profile’s local library in shuffle mode.", "Inicia la biblioteca local del perfil en modo aleatorio."),
+            switch(l, "settings-shuffle", p.shuffle_on_library, |p, v| p.shuffle_on_library = v)))
+        .child(setting(width, l.tr("Equalizer", "Ecualizador"),
+            l.tr("Affects local and buffered server audio.", "Afecta al audio local y al del servidor cargado."),
+            segmented("settings-equalizer", p.equalizer, &[
                 ("flat", l.tr("Flat", "Plano"), EqualizerPreset::Flat),
                 ("warm", l.tr("Warm", "Cálido"), EqualizerPreset::Warm),
-            ],
-            |p, v| p.equalizer = v,
-        ))
-        .child(choose(
-            "settings-equalizer",
-            p.equalizer,
-            &[
-                ("bright", l.tr("Bright", "Brillante"), EqualizerPreset::Bright),
+                ("bright", l.tr("Bright", "Claro"), EqualizerPreset::Bright),
                 ("vocal", l.tr("Vocal", "Voz"), EqualizerPreset::Vocal),
-            ],
-            |p, v| p.equalizer = v,
-        )),
-    )
-    .child(
-        group(
-            l.tr("Prefer original lossless playback", "Preferir audio original sin pérdidas"),
-            l.tr(
-                "Bypass Rune’s EQ for lossless originals such as FLAC. Server processing or the system mixer can still alter the signal. This is not Spotify Lossless or a bit-perfect guarantee.",
-                "Omite el ecualizador de Rune para originales sin pérdidas como FLAC. El servidor o el mezclador del sistema aún pueden alterar la señal. No equivale a Spotify Lossless ni garantiza una salida bit a bit.",
-            ),
-        )
-        .child(toggle(
-            l,
-            "settings-lossless",
-            p.lossless_bypass,
-            |p, v| p.lossless_bypass = v,
-        )),
-    )
+            ], |p, v| p.equalizer = v)))
+        .child(setting(width, l.tr("Bypass EQ for FLAC", "Omitir EQ para FLAC"),
+            l.tr("Skip Rune’s EQ on lossless files. Crossfade and the system mixer can still alter output.", "Omite el EQ de Rune en archivos sin pérdidas. El fundido y el mezclador aún pueden alterar la salida."),
+            switch(l, "settings-lossless", p.lossless_bypass, |p, v| p.lossless_bypass = v)))
+        .child(section(l.tr("Spotify Premium", "Spotify Premium")))
+        .child(setting(width, l.tr("Streaming quality", "Calidad de transmisión"),
+            l.tr("Applies next time the in-app player starts. Auto uses 160 kbps.", "Se aplica la próxima vez que se inicia el reproductor. Auto usa 160 kbps."),
+            segmented("settings-bitrate", p.bitrate, &[
+                ("auto", "Auto", Bitrate::Auto), ("normal", "96 kbps", Bitrate::Normal),
+                ("high", "160 kbps", Bitrate::High), ("very-high", "320 kbps", Bitrate::VeryHigh),
+            ], |p, v| p.bitrate = v)))
 }
 
 fn amount(bytes: u64) -> String {
@@ -383,89 +445,70 @@ fn amount(bytes: u64) -> String {
     }
 }
 
-fn metric(title: &str, value: String) -> El {
-    col()
-        .grow(1.)
-        .min_w(0.)
-        .padding(10.)
-        .gap(4.)
-        .radius(9.)
-        .fill(c(CARD))
-        .child(label(title, 11., 560., MUTED).wrap())
-        .child(label(value, 18., 680., PRIMARY).truncate_fade())
-}
-
-fn privacy_panel(s: &State) -> El {
+fn privacy(s: &State, width: f32) -> El {
     let l = s.preferences.language;
-    let referenced = s
+    let linked_bytes = s
         .library
         .entries()
         .iter()
-        .fold(0_u64, |sum, entry| sum.saturating_add(entry.bytes));
-    section(
-        l.tr("Privacy & storage", "Privacidad y almacenamiento"),
-        l.tr("See what this profile stores on the device.", "Consulta lo que este perfil guarda en el dispositivo."),
-        "settings-privacy-panel",
-    )
-    .child(
-        group(
+        .fold(0_u64, |total, entry| total.saturating_add(entry.bytes));
+    let stat = |value: String| label(value, 13., 650., WHITE);
+    panel("settings-privacy-panel")
+        .child(section(l.tr("Privacy", "Privacidad")))
+        .child(setting(
+            width,
             l.tr("Listening history", "Historial de escucha"),
-            l.tr(
-                "Qualified play counts stay on this device and are never included in shared playlists.",
-                "Los recuentos de reproducción permanecen en este dispositivo y no se incluyen en listas compartidas.",
-            ),
-        )
-        .child(
-            row()
-                .center_y()
-                .gap(8.)
-                .child(badge(
-                    if s.discovery.tracking { l.tr("ON", "ACTIVO") } else { l.tr("OFF", "INACTIVO") },
-                    ACCENT,
-                ))
-                .child(label(
-                    format!("{} {}", s.discovery.listens.most_played().len(), l.tr("recordings counted", "grabaciones contadas")),
-                    12.,
-                    520.,
-                    PRIMARY,
-                ).wrap()),
-        )
-        .child(row().child(button(
-            "settings-listening",
-            l.tr("Manage listening history", "Gestionar historial"),
-            false,
-            |s| {
-                s.navigate(Page::Catalog);
-                s.discovery.tab = CatalogTab::Listening;
+            if s.discovery.tracking {
+                l.tr("Tracking on this device.", "Se guarda en este dispositivo.")
+            } else {
+                l.tr("Tracking is off.", "El seguimiento está desactivado.")
             },
-        ))),
-    )
-    .child(
-        group(
-            l.tr("On this device", "En este dispositivo"),
-            l.tr(
-                "The library remembers paths without copying your original files. Downloads is the total saved by this profile.",
-                "La biblioteca recuerda rutas sin copiar tus archivos originales. Descargas indica el total guardado por este perfil.",
+            control(
+                "settings-listening",
+                l.tr("Manage history", "Gestionar historial"),
+                false,
+                |s| {
+                    s.navigate(Page::Catalog);
+                    s.discovery.tab(CatalogTab::Listening);
+                },
             ),
-        )
-        .child(
-            row().w_full().gap(7.)
-                .child(metric(
-                    l.tr("Library bookmarks", "Referencias de biblioteca"),
-                    s.library.entries().len().to_string(),
-                ))
-                .child(metric(
-                    l.tr("Size of referenced files", "Tamaño de archivos referenciados"),
-                    amount(referenced),
-                )),
-        )
-        .child(
-            row().w_full().gap(7.)
-                .child(metric(l.tr("Profile downloads", "Descargas del perfil"), amount(s.profile_downloads_bytes)))
-                .child(el().grow(1.).min_w(0.)),
-        )
-        .child(row().child(button("settings-profile", l.tr("Open profile", "Abrir perfil"), false, |s| s.navigate(Page::Profile)))),
-    )
+        ))
+        .child(setting(
+            width,
+            l.tr("Public profile card", "Tarjeta de perfil"),
+            l.tr(
+                "Only what you choose to share leaves this device.",
+                "Solo se comparte lo que elijas.",
+            ),
+            control(
+                "settings-profile",
+                l.tr("Open profile", "Abrir perfil"),
+                false,
+                |s| s.navigate(Page::Profile),
+            ),
+        ))
+        .child(section(l.tr("Storage", "Almacenamiento")))
+        .child(setting(
+            width,
+            l.tr("Library bookmarks", "Referencias de biblioteca"),
+            "",
+            stat(s.library.entries().len().to_string()),
+        ))
+        .child(setting(
+            width,
+            l.tr("Referenced files", "Archivos referenciados"),
+            l.tr(
+                "Your original files aren’t copied into Rune.",
+                "Rune no copia tus archivos originales.",
+            ),
+            stat(amount(linked_bytes)),
+        ))
+        .child(setting(
+            width,
+            l.tr("Profile downloads", "Descargas del perfil"),
+            "",
+            stat(amount(s.profile_downloads_bytes)),
+        ))
 }
 
 fn save_proxy(s: &mut State) {
@@ -475,122 +518,138 @@ fn save_proxy(s: &mut State) {
             s.proxy_draft = TextEdit::new(s.preferences.proxy_url.as_deref().unwrap_or_default());
             s.save_preferences();
         }
-        Err(_) => {
-            s.preferences_status = l.tr(
-                "Enter an HTTPS proxy host and optional port. Leave out credentials, path, query, and fragment.",
-                "Introduce un servidor proxy HTTPS y, si hace falta, un puerto. No incluyas credenciales, ruta, consulta ni fragmento.",
-            ).into();
-        }
+        Err(_) => s.preferences_status = l.tr(
+            "Enter an HTTPS proxy host and optional port, without credentials or a path.",
+            "Introduce un servidor proxy HTTPS y, si hace falta, un puerto, sin credenciales ni ruta.",
+        ).into(),
     }
 }
 
-fn connection_panel(s: &State) -> El {
+fn connection(s: &State, width: f32) -> El {
     let l = s.preferences.language;
-    let show = if s.preferences.proxy_url.is_some() {
-        l.tr("SAVED HTTPS PROXY", "PROXY HTTPS GUARDADO")
-    } else {
-        l.tr("DIRECT CONNECTION", "CONEXIÓN DIRECTA")
-    };
-    section(
-        l.tr("Connection", "Conexión"),
-        l.tr("Choose how Rune reaches your own music server.", "Elige cómo se conecta Rune a tu servidor de música."),
-        "settings-connection-panel",
-    )
-    .child(
-        group(
-            l.tr("OpenSubsonic HTTPS proxy", "Proxy HTTPS de OpenSubsonic"),
-            l.tr(
-                "Only affects your OpenSubsonic source. Reconnect that source after a change. Leave the field empty for a direct connection. Use only a proxy you trust.",
-                "Solo afecta a tu fuente OpenSubsonic. Vuelve a conectar la fuente después de un cambio. Deja el campo vacío para una conexión directa. Usa solo un proxy de confianza.",
-            ),
-        )
-        .child(row().child(badge(show, ACCENT)))
-        .child(
-            text_input(&s.proxy_draft, TextStyle::new(13., 550.))
-                .key("settings-proxy")
-                .label(l.tr("HTTPS proxy address", "Dirección del proxy HTTPS"))
-                .single_line()
-                .placeholder("https://proxy.example:8443", c(MUTED))
-                .w_full()
-                .h(36.)
-                .px(8.)
-                .radius(8.)
-                .border(1., c(LINE))
-                .fill(c(CARD))
-                .color(c(PRIMARY))
-                .on_edit(|s: &mut State| &mut s.proxy_draft)
-                .on_submit(|s: &mut State, _| save_proxy(s)),
-        )
-        .child(
-            row()
-                .gap(7.)
-                .child(button("settings-save-proxy", l.tr("Save proxy", "Guardar proxy"), true, save_proxy))
-                .child(button("settings-direct", l.tr("Use direct", "Usar conexión directa"), false, |s| {
+    let input = text_input(&s.proxy_draft, TextStyle::new(13., 550.))
+        .key("settings-proxy")
+        .label(l.tr("HTTPS proxy address", "Dirección del proxy HTTPS"))
+        .single_line()
+        .placeholder("https://proxy.example:8443", c(COPY))
+        .w(if width >= 590. {
+            223.
+        } else {
+            width.clamp(140., 241.)
+        })
+        .h(34.)
+        .px(8.)
+        .radius(5.)
+        .border(1., c(BORDER))
+        .fill(c(FIELD))
+        .color(c(WHITE))
+        .on_edit(|s: &mut State| &mut s.proxy_draft)
+        .on_submit(|s: &mut State, _| save_proxy(s));
+    let edit = col().gap(5.).child(input).child(
+        row()
+            .gap(5.)
+            .child(control(
+                "settings-save-proxy",
+                l.tr("Save", "Guardar"),
+                true,
+                save_proxy,
+            ))
+            .child(control(
+                "settings-direct",
+                l.tr("Use direct", "Usar conexión directa"),
+                false,
+                |s| {
                     s.proxy_draft = TextEdit::new("");
                     save_proxy(s);
-                })),
-        ),
-    )
-    .child(
-        group(
-            l.tr("Sources & control API", "Fuentes y API de control"),
+                },
+            )),
+    );
+    panel("settings-connection-panel")
+        .child(section(l.tr("Network", "Red")))
+        .child(setting(
+            width,
+            l.tr("OpenSubsonic proxy", "Proxy de OpenSubsonic"),
             l.tr(
-                "Manage OpenSubsonic in Music sources. The optional playback API only listens on loopback and is configured at launch.",
-                "Gestiona OpenSubsonic en Fuentes de música. La API de reproducción opcional solo escucha en la interfaz local y se configura al iniciar.",
+                "For HTTPS music servers only. Reconnect the source after changing it.",
+                "Solo para servidores HTTPS. Vuelve a conectar la fuente después del cambio.",
             ),
-        )
-        .child(
-            row().gap(7.).center_y()
-                .child(button("settings-sources", l.tr("Music sources", "Fuentes de música"), false, |s| s.navigate(Page::Sources)))
-                .child(label(if s.control_api.is_some() { l.tr("API active", "API activa") } else { l.tr("API off", "API desactivada") }, 12., 560., MUTED).wrap()),
-        ),
-    )
+            edit,
+        ))
+        .child(setting(
+            width,
+            l.tr("Music sources", "Fuentes de música"),
+            "",
+            control(
+                "settings-sources",
+                l.tr("Open sources", "Abrir fuentes"),
+                false,
+                |s| s.navigate(Page::Sources),
+            ),
+        ))
+        .child(setting(
+            width,
+            l.tr("Local control API", "API de control local"),
+            l.tr(
+                "Configured at launch. Only listens on this device.",
+                "Se configura al iniciar y solo escucha en este dispositivo.",
+            ),
+            label(
+                if s.control_api.is_some() {
+                    l.tr("Active", "Activa")
+                } else {
+                    l.tr("Off", "No")
+                },
+                13.,
+                620.,
+                WHITE,
+            ),
+        ))
 }
 
-fn startup_panel(s: &State) -> El {
+fn startup(s: &State, width: f32) -> El {
     let l = s.preferences.language;
     let p = &s.preferences;
-    section(
-        l.tr("Startup & window", "Inicio y ventana"),
-        l.tr("Remember where and how this profile opens.", "Recuerda dónde y cómo se abre este perfil."),
-        "settings-startup-panel",
-    )
-    .child(
-        group(
-            l.tr("Start on", "Abrir en"),
-            l.tr(
-                "Choose the first page on the next launch. Home can require Spotify sign-in.",
-                "Elige la primera página en el próximo inicio. Inicio puede requerir iniciar sesión en Spotify.",
+    panel("settings-startup-panel")
+        .child(section(l.tr("On launch", "Al abrir")))
+        .child(setting(
+            width,
+            l.tr("Start page", "Página de inicio"),
+            "",
+            segmented(
+                "settings-start",
+                p.startup_page,
+                &[
+                    ("home", l.tr("Home", "Inicio"), StartupPage::Home),
+                    (
+                        "local",
+                        l.tr("Local audio", "Audio local"),
+                        StartupPage::Local,
+                    ),
+                    ("catalog", l.tr("Catalog", "Catálogo"), StartupPage::Catalog),
+                ],
+                |p, v| p.startup_page = v,
             ),
-        )
-        .child(choose(
-            "settings-start",
-            p.startup_page,
-            &[
-                ("home", l.tr("Home", "Inicio"), StartupPage::Home),
-                ("local", l.tr("Local audio", "Audio local"), StartupPage::Local),
-                ("catalog", l.tr("Catalog", "Catálogo"), StartupPage::Catalog),
-            ],
-            |p, v| p.startup_page = v,
-        )),
-    )
-    .child(
-        group(
-            l.tr("Initial window size", "Tamaño inicial de ventana"),
+        ))
+        .child(setting(
+            width,
+            l.tr("Window size", "Tamaño de ventana"),
             l.tr(
-                "Applies the next time Rune starts. You can still resize the window normally.",
-                "Se aplica la próxima vez que inicies Rune. Puedes seguir cambiando el tamaño de la ventana.",
+                "Sets the initial size for your next launch.",
+                "Fija el tamaño inicial para el próximo inicio.",
             ),
-        )
-        .child(choose(
-            "settings-window",
-            p.window_mode,
-            &[
-                ("compact", l.tr("Compact", "Compacta"), WindowMode::Compact),
-                ("standard", l.tr("Standard", "Estándar"), WindowMode::Standard),
-                ("wide", l.tr("Wide", "Ancha"), WindowMode::Wide),
-            ],
-            |p, v| p.window_mode = v,
-        )),
-    )
+            segmented(
+                "settings-window",
+                p.window_mode,
+                &[
+                    ("compact", l.tr("Compact", "Compacta"), WindowMode::Compact),
+                    (
+                        "standard",
+                        l.tr("Standard", "Estándar"),
+                        WindowMode::Standard,
+                    ),
+                    ("wide", l.tr("Wide", "Ancha"), WindowMode::Wide),
+                ],
+                |p, v| p.window_mode = v,
+            ),
+        ))
 }

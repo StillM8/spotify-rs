@@ -109,6 +109,10 @@ impl State {
                 Ok(library) => self.library = library,
                 Err(error) => self.library_status = error,
             }
+            match crate::library_rail::LibraryRail::load_in(&root) {
+                Ok(rail) => self.library_rail = rail,
+                Err(err) => self.library_status = err,
+            }
             self.discovery.load_private_in(&root);
             self.source.scope(Some(&root), legacy);
             self.source.load_settings();
@@ -169,6 +173,14 @@ impl State {
         };
     }
 
+    pub fn save_library_rail(&mut self) {
+        if let Some(root) = self.profile_root()
+            && let Err(err) = self.library_rail.save_in(&root)
+        {
+            self.library_status = err;
+        }
+    }
+
     pub fn apply_preferences(&mut self) {
         let eq = match self.preferences.equalizer {
             EqualizerPreset::Flat => EqPreset::Flat,
@@ -179,6 +191,8 @@ impl State {
         self.local_audio
             .configure_eq(eq, self.preferences.lossless_bypass);
         self.transport.set_autoplay(self.preferences.autoplay);
+        self.transport
+            .set_crossfade_seconds(self.preferences.crossfade_seconds);
         if self.applied_shuffle != Some(self.preferences.shuffle_on_library) {
             self.transport
                 .set_local_shuffle(self.preferences.shuffle_on_library);

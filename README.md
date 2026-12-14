@@ -41,7 +41,8 @@ by the device's mixer; this does not claim bit-perfect output or Spotify Lossles
 ## Profiles, global search, and settings
 
 Use the top bar to switch listeners, search local/catalog/Spotify music, or change Settings.
-Each profile keeps its own library, listening data, preferences, and Spotify session. See
+Each profile keeps its own library, listening data, preferences, and Spotify session.
+The compact Your Library rail has filters, search, per-profile pins, and sorting. See
 [profiles and settings](docs/profiles-and-settings.md) for scope, sound options, and
 how to preview and exchange a public profile card.
 
@@ -50,7 +51,8 @@ how to preview and exchange a public profile card.
 Start playing a track to reveal **Orbit**. Click the title or chevron to expand the floating glass
 player for seeking, shuffle, repeat and (for Spotify) volume and playback devices. Reduce Motion
 and Reduce Transparency are respected. Local next/previous and shuffle use your saved MP3/FLAC
-library. Buffered server tracks can be played, paused and seeked, but do not have a server queue.
+library. Set **Settings → Playback → Crossfade** to blend consecutive local tracks over up to
+12 seconds. Buffered server tracks can be played, paused and seeked, but do not have a server queue.
 
 Use **Ctrl** on Windows/Linux and **Command** on macOS:
 
@@ -99,7 +101,7 @@ cargo run --locked -- --scene home --prefer reduce-motion --snap home.png
 
 Snapshot scenes: `login`, `home`, `playlist`, `search`, `liked`, `queue`, `local`, `sources`,
 `orbit`, `orbit-mini`, `shortcuts`, `catalog`, `catalog-albums`, `catalog-detail`,
-`catalog-listening`, `catalog-sharing`, `profiles`, `settings`, `settings-es`, and `settings-zoom`.
+`catalog-listening`, `catalog-sharing`, `profiles`, `settings`, `settings-es`, `settings-zoom`, and `settings-crossfade`.
 The abstract playlist sleeves are drawn locally and are not official Spotify artwork.
 Page transitions, cover entrances, and press/hover feedback use Rune's system Reduce Motion preference.
 Headless rendering needs a compatible GPU adapter; Linux software Vulkan also works.

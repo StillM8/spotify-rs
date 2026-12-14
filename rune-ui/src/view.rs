@@ -12,7 +12,6 @@ pub(crate) const SIDE: u32 = 0x1c1916;
 pub(crate) const CARD: u32 = 0x27221e;
 const ROW: u32 = 0x1b1815;
 pub(crate) const HOVER: u32 = 0x352c25;
-const HERO: u32 = 0x362820;
 pub(crate) const PRIMARY: u32 = 0xf8eee3;
 pub(crate) const MUTED: u32 = 0xbaaea1;
 pub(crate) const ACCENT: u32 = 0xffc597;
@@ -303,12 +302,12 @@ fn nav(key: &str, title: &str, page: Page, active: bool) -> El {
             .label(title.clone())
             .focusable(true)
             .w_full()
-            .h(36.)
+            .h(31.)
             .px(8.)
             .center_y()
             .radius(8.)
-            .fill(c(if active { HERO } else { SIDE }))
-            .hover(c(HOVER))
+            .fill(c(if active { 0x2e2e2e } else { 0x141414 }))
+            .hover(c(0x292929))
             .gap(6.)
             .child(
                 el().w(3.)
@@ -324,7 +323,7 @@ fn nav(key: &str, title: &str, page: Page, active: bool) -> El {
                     title,
                     13.,
                     if active { 680. } else { 510. },
-                    if active { ACCENT } else { PRIMARY },
+                    if active { 0xf4f4f4 } else { PRIMARY },
                 )
                 .grow(1.)
                 .min_w(0.)
@@ -350,11 +349,17 @@ pub fn render(s: &State, cx: &mut Cx<State>) -> El {
     let compact = width < 1000.;
     let tiny = width < 660.;
     let sidebar_width = if tiny {
-        116.
+        123.
     } else if compact {
-        156.
+        if s.library_rail_expanded && width >= 870. {
+            221.
+        } else {
+            162.
+        }
+    } else if s.library_rail_expanded {
+        (width * 0.29).clamp(268., 340.)
     } else {
-        195.
+        231.
     };
     let content_width = width - sidebar_width - if compact { 24. } else { 48. };
     let reduce_glass = cx.system_reduced_transparency();
@@ -674,119 +679,53 @@ fn top_bar(s: &State, tiny: bool) -> El {
 }
 
 fn sidebar(s: &State, width: f32, tiny: bool) -> El {
-    let language = s.preferences.language;
-    let t = |en, es| language.tr(en, es);
-    let mut links = col().w_full().gap(4.);
-    for (i, p) in s.playlists.iter().enumerate() {
-        let playlist = p.clone();
-        let active = s.page == Page::Playlist && s.selected.as_ref().is_some_and(|q| p.id == q.id);
-        links = links.child(
-            row()
-                .key(format!("library-{i}"))
-                .role("button")
-                .label(p.name.clone())
-                .focusable(true)
-                .h(35.)
-                .w_full()
-                .px(7.)
-                .gap(7.)
-                .center_y()
-                .radius(7.)
-                .fill(c(if active { HERO } else { SIDE }))
-                .hover(c(HOVER))
-                .child(artwork(24., ink(&p.name)))
-                .child(
-                    label(
-                        p.name.clone(),
-                        12.,
-                        520.,
-                        if active { ACCENT } else { PRIMARY },
-                    )
-                    .truncate_fade(),
-                )
-                .on_press(move |s: &mut State| s.select_playlist(playlist.clone())),
-        );
-    }
+    let t = |en, es| s.preferences.language.tr(en, es);
     let mut base = col()
         .w(width)
         .h_full()
-        .padding(if tiny { 8. } else { 15. })
-        .gap(6.)
-        .fill(c(SIDE))
-        .border_sides([0., 1., 0., 0.], c(LINE))
-        .child(logo())
-        .child(el().h(14.));
-    if s.account.is_none() {
-        return base
-            .child(nav(
-                "back-login",
-                t("Sign in", "Iniciar sesión"),
-                Page::Home,
-                false,
-            ))
-            .child(nav(
-                "search",
-                t("Search", "Buscar"),
-                Page::Search,
-                s.page == Page::Search,
-            ))
-            .child(nav(
-                "local",
-                if tiny {
-                    t("Files", "Archivos")
-                } else {
-                    t("Local audio", "Audio local")
-                },
-                Page::Local,
-                s.page == Page::Local,
-            ))
-            .child(nav(
-                "sources",
-                if tiny {
-                    t("Sources", "Fuentes")
-                } else {
-                    t("Music sources", "Fuentes")
-                },
-                Page::Sources,
-                s.page == Page::Sources,
-            ))
-            .child(nav(
-                "catalog",
-                t("Catalog", "Catálogo"),
-                Page::Catalog,
-                s.page == Page::Catalog,
-            ))
-            .child(keys_trigger("sidebar-keys"));
-    }
-    base = base
-        .child(nav(
+        .min_h(0.)
+        .padding(if tiny { 7. } else { 10. })
+        .gap(3.)
+        .fill(c(0x141414))
+        .border_sides([0., 1., 0., 0.], c(0x2b2b2b))
+        .child(el().pb(8.).child(logo()));
+    if s.account.is_some() {
+        base = base.child(nav(
             "home",
             t("Home", "Inicio"),
             Page::Home,
             s.page == Page::Home,
-        ))
-        .child(nav(
-            "search",
-            t("Search", "Buscar"),
-            Page::Search,
-            s.page == Page::Search,
-        ))
-        .child(nav(
-            "liked",
-            if tiny {
-                t("Liked", "Me gusta")
-            } else {
-                t("Liked Songs", "Me gusta")
-            },
-            Page::Liked,
-            s.page == Page::Liked,
-        ))
-        .child(nav(
-            "queue",
-            t("Queue", "Cola"),
-            Page::Queue,
-            s.page == Page::Queue,
-        ))
+        ));
+    } else {
+        base = base.child(nav(
+            "back-login",
+            t("Sign in", "Iniciar sesión"),
+            Page::Home,
+            false,
+        ));
+    }
+    base = base.child(nav(
+        "search",
+        t("Search", "Buscar"),
+        Page::Search,
+        s.page == Page::Search,
+    ));
+    if s.account.is_some() {
+        base = base
+            .child(nav(
+                "liked",
+                t("Liked Songs", "Me gusta"),
+                Page::Liked,
+                s.page == Page::Liked,
+            ))
+            .child(nav(
+                "queue",
+                t("Queue", "Cola"),
+                Page::Queue,
+                s.page == Page::Queue,
+            ));
+    }
+    base = base
         .child(nav(
             "local",
             if tiny {
@@ -799,11 +738,7 @@ fn sidebar(s: &State, width: f32, tiny: bool) -> El {
         ))
         .child(nav(
             "sources",
-            if tiny {
-                t("Sources", "Fuentes")
-            } else {
-                t("Music sources", "Fuentes")
-            },
+            t("Sources", "Fuentes"),
             Page::Sources,
             s.page == Page::Sources,
         ))
@@ -813,32 +748,26 @@ fn sidebar(s: &State, width: f32, tiny: bool) -> El {
             Page::Catalog,
             s.page == Page::Catalog,
         ))
-        .child(el().h(8.))
+        .child(el().h(4.))
         .child(
-            row()
-                .w_full()
-                .center_y()
-                .justify_between()
-                .child(label(t("YOUR PLAYLISTS", "TUS LISTAS"), 10., 690., MUTED))
-                .child(
-                    label(t("Reload", "Recargar"), 11., 600., ACCENT)
-                        .key("reload")
-                        .role("button")
-                        .focusable(true)
-                        .on_press(|s: &mut State| s.send(Cmd::LoadPlaylists)),
-                ),
-        )
-        .child(
-            col()
-                .w_full()
+            crate::library_rail::render(s, width < 217.)
                 .grow(1.)
-                .min_h(0.)
-                .scroll(ScrollSpec::default())
-                .child(links),
-        )
-        .child(label(&s.profiles.active().name, 12., 650., PRIMARY).truncate_fade())
-        .child(keys_trigger("sidebar-keys"));
-    base
+                .min_h(0.),
+        );
+    base.child(
+        row()
+            .w_full()
+            .center_y()
+            .gap(4.)
+            .child(keys_trigger("sidebar-keys").grow(1.).min_w(0.))
+            .child(if s.account.is_some() && !tiny {
+                button("reload", t("Reload", "Recargar"), false, |s| {
+                    s.send(Cmd::LoadPlaylists)
+                })
+            } else {
+                el()
+            }),
+    )
 }
 
 fn content(s: &State, compact: bool, width: f32, height: f32) -> El {
@@ -866,7 +795,7 @@ fn content(s: &State, compact: bool, width: f32, height: f32) -> El {
         Page::Home => section.child(home(s, compact, width, height)),
         Page::Search => section.child(crate::search_view::render(s, compact)),
         Page::Profile => section.child(crate::profile_view::render(s, compact)),
-        Page::Settings => section.child(crate::settings_view::render(s)),
+        Page::Settings => section.child(crate::settings_view::render(s, width)),
         Page::Playlist => section.child(playlist(s, compact)),
         Page::Local => section.child(local_view(s)),
         Page::Sources => section.child(sources_view(s, compact)),
@@ -1434,7 +1363,9 @@ fn orbit_island(s: &State, info: &TransportInfo, width: f32, height: f32, solid:
             .child(transport),
     );
     if expanded {
-        let status = if info.playing {
+        let status = if info.source == "local" && s.local_audio.snapshot().crossfading {
+            "CROSSFADING"
+        } else if info.playing {
             "PLAYING NOW"
         } else {
             "ORBIT PLAYER"
@@ -1623,6 +1554,11 @@ fn orbit_button(
     apply: impl Fn(&mut State) + 'static,
 ) -> El {
     let size = if accent { 40. } else { 34. };
+    let primary = if key == "island-toggle" {
+        0xf6f6f5
+    } else {
+        ACCENT
+    };
     feedback(
         el().key(key)
             .role("button")
@@ -1633,8 +1569,8 @@ fn orbit_button(
             .size(size, size)
             .radius(size * 0.5)
             .center()
-            .fill(c(if accent { ACCENT } else { 0x3e3039 }).alpha(if enabled { 1. } else { 0.48 }))
-            .hover(c(if accent { 0xffddc5 } else { 0x624759 }))
+            .fill(c(if accent { primary } else { 0x3e3039 }).alpha(if enabled { 1. } else { 0.48 }))
+            .hover(c(if accent { 0xdddddc } else { 0x624759 }))
             .child(orbit_icon(
                 icon,
                 if accent {

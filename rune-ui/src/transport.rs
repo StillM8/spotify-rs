@@ -43,6 +43,7 @@ enum LocalFinish {
 pub struct Transport {
     route: Route,
     autoplay: bool,
+    crossfade_seconds: u8,
     local_shuffle: bool,
     local_repeat: RepeatMode,
     // Store the shuffled order for the current library so Previous reverses Next.
@@ -50,6 +51,7 @@ pub struct Transport {
     shuffle_order: Vec<PathBuf>,
     random: u64,
     demo_cursor: Option<usize>,
+    observed_local: Option<((u64, u64), PathBuf)>,
 }
 
 impl Default for Transport {
@@ -62,12 +64,14 @@ impl Default for Transport {
         Self {
             route: Route::Auto,
             autoplay: true,
+            crossfade_seconds: 0,
             local_shuffle: false,
             local_repeat: RepeatMode::Off,
             shuffle_library: vec![],
             shuffle_order: vec![],
             random: random.max(1),
             demo_cursor: None,
+            observed_local: None,
         }
     }
 }
@@ -83,6 +87,10 @@ impl Transport {
 
     pub fn set_autoplay(&mut self, enabled: bool) {
         self.autoplay = enabled;
+    }
+
+    pub fn set_crossfade_seconds(&mut self, seconds: u8) {
+        self.crossfade_seconds = seconds.min(12);
     }
 
     pub fn set_local_shuffle(&mut self, enabled: bool) {
@@ -102,6 +110,7 @@ impl Transport {
         }
     }
 
+    #[cfg(test)]
     fn neighbour(
         &mut self,
         files: Vec<PathBuf>,
@@ -109,11 +118,17 @@ impl Transport {
         forward: bool,
         wrap: bool,
     ) -> Option<PathBuf> {
+        ordered_candidates(self.ordered(&files, current), current, forward, wrap, false)
+            .into_iter()
+            .next()
+    }
+
+    fn ordered<'a>(&'a mut self, files: &'a [PathBuf], current: Option<&Path>) -> &'a [PathBuf] {
         if !self.local_shuffle {
-            return neighbour(&files, current, forward, wrap);
+            return files;
         }
         if self.shuffle_library != files {
-            self.shuffle_library = files;
+            self.shuffle_library = files.to_vec();
             self.shuffle_order.clone_from(&self.shuffle_library);
             for to in (1..self.shuffle_order.len()).rev() {
                 self.random ^= self.random << 13;
@@ -126,7 +141,7 @@ impl Transport {
                 self.shuffle_order.rotate_left(current_index);
             }
         }
-        neighbour(&self.shuffle_order, current, forward, wrap)
+        &self.shuffle_order
     }
 }
 
@@ -331,65 +346,93 @@ impl State {
         keyboard_action(event).is_some_and(|action| self.apply_transport(action))
     }
 
-    /// Call after LocalAudio::poll. An outgoing track's EOF never controls a newly selected source.
+    /// Stage the next order before EOF, after draining the audio worker's events.
+    /// The audio worker is the sole automatic advancement authority.
     pub fn poll_transport(&mut self) -> bool {
-        if self.active_route() != Route::Local || !self.local_audio.take_ended() {
+        if self.active_route() != Route::Local {
             return false;
+        }
+        let Some(current) = self.local_audio.snapshot().path.clone() else {
+            return false;
+        };
+        if self.local_audio.snapshot().loading {
+            return false;
+        }
+        let marker = (self.local_audio.track_key(), current.clone());
+        let changed = self.transport.observed_local.as_ref() != Some(&marker);
+        if changed {
+            if self.server_track_label.is_none() {
+                self.local_covers.request(&current);
+            }
+            self.transport.observed_local = Some(marker);
         }
         if self.server_track_label.is_some()
             || !self
-                .local_audio
-                .snapshot()
-                .path
-                .as_ref()
-                .is_some_and(|path| {
-                    self.library
-                        .entries()
-                        .iter()
-                        .any(|entry| &entry.path == path)
-                })
+                .library
+                .entries()
+                .iter()
+                .any(|entry| entry.path == current)
         {
-            return true;
+            self.local_audio.stage_next(vec![], 0);
+            return changed;
         }
-        match self.transport.local_finish() {
-            LocalFinish::Replay => self.local_audio.play(),
+        let (candidates, seconds) = match self.transport.local_finish() {
+            // A one-track repeat restarts cleanly instead of mixing a recording with itself.
+            LocalFinish::Replay => (vec![current], 0),
             LocalFinish::Advance { wrap } => {
-                self.skip_local(true, wrap);
+                let files = self.library_paths();
+                let order = self.transport.ordered(&files, Some(current.as_path()));
+                (
+                    ordered_candidates(order, Some(current.as_path()), true, wrap, wrap),
+                    self.transport.crossfade_seconds,
+                )
             }
-            LocalFinish::Stop => {}
-        }
-        true
+            LocalFinish::Stop => (vec![], 0),
+        };
+        self.local_audio.stage_next(candidates, seconds);
+        changed
     }
 
-    fn play_first_local(&mut self) -> bool {
-        let files = self
-            .library
+    fn library_paths(&self) -> Vec<PathBuf> {
+        self.library
             .entries()
             .iter()
             .map(|entry| entry.path.clone())
-            .collect();
-        let Some(next) = self.transport.neighbour(files, None, true, false) else {
-            return false;
-        };
-        self.play_local(next);
-        true
+            .collect()
+    }
+
+    fn play_first_local(&mut self) -> bool {
+        let files = self.library_paths();
+        let order = self.transport.ordered(&files, None);
+        let candidates = ordered_candidates(order, None, true, false, false);
+        self.play_local_candidates(candidates)
     }
 
     fn skip_local(&mut self, forward: bool, wrap: bool) -> bool {
         let current = self.local_audio.snapshot().path.clone();
-        let files = self
-            .library
-            .entries()
-            .iter()
-            .map(|entry| entry.path.clone())
-            .collect();
-        let Some(next) = self
-            .transport
-            .neighbour(files, current.as_deref(), forward, wrap)
-        else {
+        let files = self.library_paths();
+        let order = self.transport.ordered(&files, current.as_deref());
+        let candidates = ordered_candidates(order, current.as_deref(), forward, wrap, false);
+        self.play_local_candidates(candidates)
+    }
+
+    fn play_local_candidates(&mut self, paths: Vec<PathBuf>) -> bool {
+        let Some(first) = paths.first() else {
             return false;
         };
-        self.play_local(next);
+        if paths.len() == 1 {
+            self.play_local(first.clone());
+            return true;
+        }
+        // Same local handoff as State::play_local, followed by a bounded fallback order.
+        self.local_covers.request(first);
+        if self.premium && self.playback.as_ref().is_some_and(|v| v.is_playing) {
+            self.send(Cmd::Pause);
+        }
+        self.transport.use_local();
+        self.discovery.listens.break_run();
+        self.server_track_label = None;
+        self.local_audio.open_candidates(paths);
         true
     }
 
@@ -484,40 +527,48 @@ fn index_of(files: &[PathBuf], current: Option<&Path>) -> Option<usize> {
         .position(|file| Some(file.as_path()) == current)
 }
 
+#[cfg(test)]
 fn neighbour(
     files: &[PathBuf],
     current: Option<&Path>,
     forward: bool,
     wrap: bool,
 ) -> Option<PathBuf> {
-    if files.is_empty() {
-        return None;
-    }
-    let index = index_of(files, current);
-    if forward {
-        index
-            .and_then(|i| files.get(i + 1))
-            .or_else(|| {
-                if index.is_none() || wrap {
-                    files.first()
-                } else {
-                    None
-                }
-            })
-            .cloned()
+    ordered_candidates(files, current, forward, wrap, false)
+        .into_iter()
+        .next()
+}
+
+fn ordered_candidates(
+    files: &[PathBuf],
+    current: Option<&Path>,
+    forward: bool,
+    wrap: bool,
+    include_self: bool,
+) -> Vec<PathBuf> {
+    let Some(index) = index_of(files, current) else {
+        return if forward {
+            files.to_vec()
+        } else {
+            files.iter().rev().cloned().collect()
+        };
+    };
+    let mut result = if forward {
+        files[index + 1..].to_vec()
     } else {
-        index
-            .and_then(|i| i.checked_sub(1))
-            .and_then(|i| files.get(i))
-            .or_else(|| {
-                if index.is_none() || wrap {
-                    files.last()
-                } else {
-                    None
-                }
-            })
-            .cloned()
+        files[..index].iter().rev().cloned().collect()
+    };
+    if wrap {
+        if forward {
+            result.extend_from_slice(&files[..index]);
+        } else {
+            result.extend(files[index + 1..].iter().rev().cloned());
+        }
+        if include_self {
+            result.push(files[index].clone());
+        }
     }
+    result
 }
 
 fn ms(duration: Duration) -> u32 {
