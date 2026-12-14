@@ -67,7 +67,7 @@ fn timed(seconds: f32) -> Curve {
     Curve::tween(seconds, Easing::EASE_OUT)
 }
 
-fn reveal(el: El, offset: f32, seconds: f32) -> El {
+pub(crate) fn reveal(el: El, offset: f32, seconds: f32) -> El {
     el.transition(Transition::offset(0., offset).combined(Transition::opacity()))
         .transition_motion(timed(seconds), timed(0.11))
         .enter_in_instant()
@@ -225,113 +225,6 @@ pub(crate) fn button(
             .on_press(f),
     )
 }
-fn nav_icon(page: Page, active: bool) -> El {
-    let ink = c(if active { ACCENT } else { MUTED });
-    let paths: &[&[[f32; 2]]] = match page {
-        Page::Home => &[
-            &[[2., 8.], [9., 2.], [16., 8.]],
-            &[[4., 7.], [4., 15.], [14., 15.], [14., 7.]],
-        ],
-        Page::Search => &[
-            &[[14., 12.], [17., 15.]],
-            &[
-                [15., 7.5],
-                [14., 11.],
-                [11., 13.],
-                [7., 13.],
-                [4., 11.],
-                [3., 7.5],
-                [4., 4.],
-                [7., 2.],
-                [11., 2.],
-                [14., 4.],
-                [15., 7.5],
-            ],
-        ],
-        Page::Liked => &[&[
-            [9., 15.],
-            [3., 9.],
-            [2., 6.],
-            [3., 4.],
-            [6., 3.],
-            [9., 5.],
-            [12., 3.],
-            [15., 4.],
-            [16., 6.],
-            [15., 9.],
-            [9., 15.],
-        ]],
-        Page::Queue => &[
-            &[[3., 4.], [15., 4.]],
-            &[[3., 9.], [15., 9.]],
-            &[[3., 14.], [11., 14.]],
-        ],
-        Page::Local => &[&[
-            [2., 6.],
-            [7., 6.],
-            [9., 8.],
-            [16., 8.],
-            [16., 15.],
-            [2., 15.],
-            [2., 6.],
-        ]],
-        Page::Catalog => &[
-            &[[3., 4.], [15., 4.], [15., 14.], [3., 14.], [3., 4.]],
-            &[[6., 8.], [12., 8.]],
-            &[[6., 11.], [11., 11.]],
-        ],
-        Page::Sources => &[
-            &[[3., 3.], [15., 3.], [15., 7.], [3., 7.], [3., 3.]],
-            &[[3., 11.], [15., 11.], [15., 15.], [3., 15.], [3., 11.]],
-            &[[6., 5.], [7., 5.]],
-            &[[6., 13.], [7., 13.]],
-        ],
-        _ => &[],
-    };
-    let icon = paths.iter().fold(Shape::new(), |shape, path| {
-        shape.stroke(path.to_vec(), 1.45, ink)
-    });
-    el().size(18., 18.).shape(icon)
-}
-fn nav(key: &str, title: &str, page: Page, active: bool) -> El {
-    let title = title.to_owned();
-    feedback(
-        row()
-            .key(key.to_owned())
-            .role("button")
-            .label(title.clone())
-            .focusable(true)
-            .w_full()
-            .h(31.)
-            .px(8.)
-            .center_y()
-            .radius(8.)
-            .fill(c(if active { 0x2e2e2e } else { 0x141414 }))
-            .hover(c(0x292929))
-            .gap(6.)
-            .child(
-                el().w(3.)
-                    .h(13.)
-                    .radius(2.)
-                    .fill(c(ACCENT))
-                    .opacity(if active { 1. } else { 0. })
-                    .opacity_motion(timed(0.18)),
-            )
-            .child(nav_icon(page, active))
-            .child(
-                label(
-                    title,
-                    13.,
-                    if active { 680. } else { 510. },
-                    if active { 0xf4f4f4 } else { PRIMARY },
-                )
-                .grow(1.)
-                .min_w(0.)
-                .truncate_fade(),
-            )
-            .on_press(move |s: &mut State| s.navigate(page)),
-    )
-}
 fn logo() -> El {
     row()
         .gap(9.)
@@ -346,106 +239,62 @@ pub fn render(s: &State, cx: &mut Cx<State>) -> El {
         cx.reduced_motion(true);
     }
     let (width, height) = cx.window_size();
-    let compact = width < 1000.;
-    let tiny = width < 660.;
-    let sidebar_width = if tiny {
-        123.
-    } else if compact {
-        if s.library_rail_expanded && width >= 870. {
-            221.
-        } else {
-            162.
-        }
-    } else if s.library_rail_expanded {
-        (width * 0.29).clamp(268., 340.)
-    } else {
-        231.
-    };
-    let content_width = width - sidebar_width - if compact { 24. } else { 48. };
+    let compact = width < 880.;
+    let inset = if compact { 13. } else { 22. };
+    let content_width = width - 2. * inset;
     let reduce_glass = cx.system_reduced_transparency();
     let info = s.transport_info();
     let offline_page = matches!(
         s.page,
         Page::Search | Page::Local | Page::Sources | Page::Catalog | Page::Profile | Page::Settings
     );
-    if s.account.is_none() && !offline_page {
-        return overlays(
-            s,
-            &info,
-            col()
-                .w_full()
-                .h_full()
-                .padding(12.)
-                .gap(8.)
-                .child(top_bar(s, tiny))
-                .child(login(s, width, height).grow(1.).min_h(0.)),
-            width,
-            height,
-            0.,
-            reduce_glass,
-        );
-    }
-    let mut main = col()
-        .grow(1.)
-        .min_w(0.)
-        .h_full()
-        .gap(if compact { 10. } else { 14. })
-        .padding(if compact { 12. } else { 24. })
-        .fill(c(BG))
-        .child(top_bar(s, tiny));
-    main = main.child(
-        col()
-            .key(format!(
-                "scroll-{:?}-{}",
-                s.page,
-                if s.page == Page::Playlist {
-                    s.selected
-                        .as_ref()
-                        .map(|p| p.id.as_str())
-                        .unwrap_or_default()
-                } else {
-                    ""
-                }
-            ))
-            .grow(1.)
-            .min_h(0.)
-            .w_full()
-            .scroll(ScrollSpec::default())
-            // Snap the old scroll surface away; two full pages of text should not overlap.
-            .transition_motion(Anim::INSTANT, Anim::INSTANT)
-            .child(
-                reveal(
-                    content(s, compact, content_width, height).key(match s.page {
-                        Page::Playlist => format!(
-                            "page-playlist-{}",
-                            s.selected
-                                .as_ref()
-                                .map(|p| p.id.as_str())
-                                .unwrap_or_default()
-                        ),
-                        _ => format!("page-{:?}", s.page),
-                    }),
-                    8.,
-                    0.23,
-                )
-                .transition_motion(timed(0.23), Anim::INSTANT),
-            ),
-    );
-    if s.premium && s.devices_open {
-        main = main.child(device_picker(s));
-    }
-    if info.source != "idle" {
-        main = main.pb(if compact { 96. } else { 102. });
-    } else if s.account.is_some() && !offline_page {
-        main = main.child(web_footer(s, compact));
-    }
-    let page = row()
+    let mut page = col()
+        .key("page-shell")
         .w_full()
         .h_full()
+        .gap(if compact { 10. } else { 15. })
+        .padding(inset)
         .fill(c(BG))
-        .child(sidebar(s, sidebar_width, tiny))
-        .child(main);
-    overlays(s, &info, page, width, height, sidebar_width, reduce_glass)
+        .child(crate::navigation::bar(s, width));
+    if s.account.is_none() && !offline_page {
+        page = page.child(login(s, content_width, height - 66.).grow(1.).min_h(0.));
+    } else {
+        let selected = if s.page == Page::Playlist {
+            s.selected
+                .as_ref()
+                .map(|p| p.id.as_str())
+                .unwrap_or_default()
+        } else {
+            ""
+        };
+        page = page.child(
+            col()
+                .key(format!("scroll-{:?}-{selected}", s.page))
+                .grow(1.)
+                .min_h(0.)
+                .w_full()
+                .scroll(ScrollSpec::default())
+                .transition_motion(Anim::INSTANT, Anim::INSTANT)
+                .child(
+                    reveal(
+                        content(s, compact, content_width, height)
+                            .key(format!("page-{:?}-{selected}", s.page)),
+                        8.,
+                        0.23,
+                    )
+                    .transition_motion(timed(0.23), Anim::INSTANT),
+                ),
+        );
+    }
+    if s.premium && s.devices_open {
+        page = page.child(device_picker(s));
+    }
+    if info.source != "idle" {
+        page = page.pb(if compact { 96. } else { 102. });
+    } else if s.account.is_some() && !offline_page {
+        page = page.child(web_footer(s, compact));
+    }
+    overlays(s, &info, page, width, height, inset, reduce_glass)
 }
 
 fn login(s: &State, width: f32, height: f32) -> El {
@@ -607,167 +456,6 @@ fn login(s: &State, width: f32, height: f32) -> El {
         .center()
         .padding(16.)
         .child(composition.child(panel))
-}
-
-fn top_bar(s: &State, tiny: bool) -> El {
-    let language = s.preferences.language;
-    let t = |en, es| language.tr(en, es);
-    let mut bar = row()
-        .key("top-bar")
-        .w_full()
-        .gap(if tiny { 5. } else { 8. })
-        .center_y()
-        .child(
-            text_input(&s.query, TextStyle::new(13., 520.))
-                .key("query")
-                .label(t("Search your music", "Buscar música"))
-                .placeholder(
-                    t(
-                        "Search songs, artists, albums…",
-                        "Buscar canciones, artistas, álbumes…",
-                    ),
-                    c(MUTED),
-                )
-                .single_line()
-                .h(37.)
-                .border(1., c(LINE))
-                .focus_ring(2., 1., c(ACCENT))
-                .grow(1.)
-                .min_w(56.)
-                .px(10.)
-                .py(8.)
-                .radius(9.)
-                .fill(c(CARD))
-                .color(c(PRIMARY))
-                .on_edit(|s: &mut State| &mut s.query)
-                .on_submit(|s: &mut State, _| s.search()),
-        )
-        .child(
-            button(
-                "search-submit",
-                t("Search", "Buscar"),
-                s.page == Page::Search,
-                State::search,
-            )
-            .help("Ctrl/⌘ + K"),
-        )
-        .child(
-            button(
-                "top-profile",
-                t("Profile", "Perfil"),
-                s.page == Page::Profile,
-                |s| s.navigate(Page::Profile),
-            )
-            .help(format!(
-                "{}: {}",
-                t("Active profile", "Perfil activo"),
-                s.profiles.active().name
-            )),
-        )
-        .child(button(
-            "top-settings",
-            t("Settings", "Ajustes"),
-            s.page == Page::Settings,
-            |s| s.navigate(Page::Settings),
-        ));
-    if !tiny && s.profiles.entries().len() > 1 {
-        bar = bar.child(
-            artwork(30., ink(&s.profiles.active().name)).label(s.profiles.active().name.clone()),
-        );
-    }
-    bar
-}
-
-fn sidebar(s: &State, width: f32, tiny: bool) -> El {
-    let t = |en, es| s.preferences.language.tr(en, es);
-    let mut base = col()
-        .w(width)
-        .h_full()
-        .min_h(0.)
-        .padding(if tiny { 7. } else { 10. })
-        .gap(3.)
-        .fill(c(0x141414))
-        .border_sides([0., 1., 0., 0.], c(0x2b2b2b))
-        .child(el().pb(8.).child(logo()));
-    if s.account.is_some() {
-        base = base.child(nav(
-            "home",
-            t("Home", "Inicio"),
-            Page::Home,
-            s.page == Page::Home,
-        ));
-    } else {
-        base = base.child(nav(
-            "back-login",
-            t("Sign in", "Iniciar sesión"),
-            Page::Home,
-            false,
-        ));
-    }
-    base = base.child(nav(
-        "search",
-        t("Search", "Buscar"),
-        Page::Search,
-        s.page == Page::Search,
-    ));
-    if s.account.is_some() {
-        base = base
-            .child(nav(
-                "liked",
-                t("Liked Songs", "Me gusta"),
-                Page::Liked,
-                s.page == Page::Liked,
-            ))
-            .child(nav(
-                "queue",
-                t("Queue", "Cola"),
-                Page::Queue,
-                s.page == Page::Queue,
-            ));
-    }
-    base = base
-        .child(nav(
-            "local",
-            if tiny {
-                t("Files", "Archivos")
-            } else {
-                t("Local audio", "Audio local")
-            },
-            Page::Local,
-            s.page == Page::Local,
-        ))
-        .child(nav(
-            "sources",
-            t("Sources", "Fuentes"),
-            Page::Sources,
-            s.page == Page::Sources,
-        ))
-        .child(nav(
-            "catalog",
-            t("Catalog", "Catálogo"),
-            Page::Catalog,
-            s.page == Page::Catalog,
-        ))
-        .child(el().h(4.))
-        .child(
-            crate::library_rail::render(s, width < 217.)
-                .grow(1.)
-                .min_h(0.),
-        );
-    base.child(
-        row()
-            .w_full()
-            .center_y()
-            .gap(4.)
-            .child(keys_trigger("sidebar-keys").grow(1.).min_w(0.))
-            .child(if s.account.is_some() && !tiny {
-                button("reload", t("Reload", "Recargar"), false, |s| {
-                    s.send(Cmd::LoadPlaylists)
-                })
-            } else {
-                el()
-            }),
-    )
 }
 
 fn content(s: &State, compact: bool, width: f32, height: f32) -> El {
@@ -995,14 +683,22 @@ fn home(s: &State, compact: bool, width: f32, height: f32) -> El {
         }
         return base;
     }
-    let columns = if compact { 2 } else { 4 };
+    let columns = if width >= 685. {
+        4
+    } else if width >= 520. {
+        3
+    } else {
+        2
+    };
     let tile = (width - 10. * (columns as f32 - 1.)) / columns as f32;
-    let size_limit = if compact {
-        (height - 440.).clamp(90., 178.)
+    let size_limit = if height < 650. {
+        (height - 430.).clamp(96., 170.)
+    } else if compact {
+        184.
     } else {
         226.
     };
-    let size = (tile - 26.).clamp(96., size_limit);
+    let size = (tile - 26.).clamp(84., size_limit);
     for (group, batch) in s.playlists.chunks(columns).enumerate() {
         let mut grid = row().w_full().gap(10.);
         for (i, p) in batch.iter().enumerate() {
@@ -1221,12 +917,12 @@ fn overlays(
     content: El,
     width: f32,
     height: f32,
-    sidebar: f32,
+    inset: f32,
     solid: bool,
 ) -> El {
     let mut root = el().w_full().h_full().child(content);
     if info.source != "idle" {
-        let w = (if s.island_open { 536_f32 } else { 464. }).min(width - sidebar - 32.);
+        let w = (if s.island_open { 536_f32 } else { 464. }).min(width - 32.);
         let h = if s.island_open {
             if info.source == "spotify" { 216. } else { 176. }
         } else {
@@ -1234,10 +930,11 @@ fn overlays(
         };
         root = root.child(
             orbit_island(s, info, w, h, solid)
-                .absolute(sidebar + (width - sidebar - w) * 0.5, height - h - 17.)
+                .absolute((width - w) * 0.5, height - h - 17.)
                 .raise(),
         );
     }
+    root = crate::navigation::drawer(root, s, width, height, inset);
     if s.shortcuts_open {
         root = root.child(
             shortcuts_sheet(s, solid)
@@ -1668,6 +1365,7 @@ fn shortcuts_sheet(s: &State, solid: bool) -> El {
         ("Cycle repeat", format!("{cmd} + Shift + R")),
         ("Expand or collapse Orbit", format!("{cmd} + Shift + P")),
         ("Focus global search", format!("{cmd} + K")),
+        ("Open or close library", format!("{cmd} + Shift + L")),
         ("Show or hide shortcuts", format!("{cmd} + Shift + K")),
     ] {
         panel = panel.child(

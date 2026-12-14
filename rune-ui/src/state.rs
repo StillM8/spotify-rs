@@ -80,6 +80,7 @@ pub struct State {
     pub library: crate::library::LocalLibrary,
     pub library_rail: crate::library_rail::LibraryRail,
     pub library_rail_expanded: bool,
+    pub library_drawer_open: bool,
     pub library_status: String,
     pub source: crate::server::Source,
     pub server_audio: Option<tempfile::NamedTempFile>,
@@ -149,6 +150,7 @@ impl State {
             library: crate::library::LocalLibrary::transient(),
             library_rail: Default::default(),
             library_rail_expanded: false,
+            library_drawer_open: false,
             library_status: String::new(),
             source: crate::server::Source::default(),
             server_audio: None,
@@ -323,6 +325,7 @@ impl State {
     }
 
     pub fn navigate(&mut self, page: Page) {
+        self.library_drawer_open = false;
         self.scrub = None;
         self.page = page;
         self.pending = false;
@@ -373,6 +376,7 @@ impl State {
     }
 
     fn search_with(&mut self, display: String, request: String) {
+        self.library_drawer_open = false;
         self.page = Page::Search;
         self.pending = false;
         self.searched = !display.is_empty();
@@ -409,6 +413,7 @@ impl State {
     }
 
     pub fn select_playlist(&mut self, playlist: PlaylistView) {
+        self.library_drawer_open = false;
         let id = playlist.id.clone();
         self.tracks_total = playlist.track_count;
         self.selected = Some(playlist);
@@ -447,6 +452,7 @@ impl State {
     }
 
     pub fn open(&mut self, uri: String) {
+        self.library_drawer_open = false;
         self.local_audio.stop();
         self.transport.use_spotify();
         self.last_uri = Some(uri);
@@ -489,6 +495,7 @@ impl State {
     }
 
     pub fn play_context(&mut self, uri: String) {
+        self.library_drawer_open = false;
         if self.premium && !self.demo {
             self.local_audio.stop();
             self.transport.use_spotify();

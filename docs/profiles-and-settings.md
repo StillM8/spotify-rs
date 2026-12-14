@@ -28,7 +28,9 @@ rules](https://developer.spotify.com/personal/documentation/web-api/concepts/red
 
 ## Search the whole app
 
-The top bar is always available. Press **Ctrl/⌘ + K** to focus it. Enter a recording, album,
+Home, Library, Catalog, Search, Profile, and Settings are in the top bar. In smaller windows,
+navigation buttons use icons; hovering or focusing a button reveals its name. Press **Ctrl/⌘ + K**
+to focus search. Enter a recording, album,
 or artist; Rune can search saved local filenames and the catalog without a Spotify account.
 From a catalog artist or album search result, open its recordings. For a signed-in profile,
 Spotify results include a **View tracks** action for artists. **Search server** hands the query to
@@ -47,6 +49,10 @@ to these services, only the search text you choose to submit.
 | Startup & window | Start on Home, Local audio, or Catalog, and select a compact, standard, or wide window for the next launch. The OS can clamp window size. |
 
 ## Browse Your Library and tune transitions
+
+Open **Your Library** from the top bar or with **Ctrl/⌘ + Shift + L**. It opens over the page instead
+of taking up space beside it. Press **Esc**, use its close button, or select a destination to close it.
+The library contains Files, Music sources, and, when connected to Spotify, Liked Songs and Queue.
 
 **Your Library** has Playlist and Artist filters, search within the list, Recents and A–Z sorting,
 and per-profile pins. Open a row, use the play action on supported covers, or use the row’s actions

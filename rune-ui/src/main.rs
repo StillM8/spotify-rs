@@ -11,6 +11,7 @@ mod listening;
 mod local_audio;
 mod local_cover;
 mod model;
+mod navigation;
 mod playlist_share;
 mod preferences;
 mod profile_card;
@@ -164,6 +165,10 @@ fn main() {
             }),
             ("login", |s| s.demo = true),
             ("home", |s| s.seed()),
+            ("library-drawer", |s| {
+                s.seed();
+                s.library_drawer_open = true;
+            }),
             ("sources", |s| {
                 s.demo = true;
                 s.navigate(state::Page::Sources);
@@ -259,10 +264,18 @@ fn window_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
             s.shortcuts_open = false;
             return true;
         }
+        if s.library_drawer_open {
+            navigation::close_library(s, tx);
+            return true;
+        }
         if s.island_open {
             s.island_open = false;
             return true;
         }
+    }
+    if event.mods.shift && event.is_command('l') {
+        navigation::open_library(s, tx);
+        return true;
     }
     if tx.text_focused() {
         return false;
@@ -349,13 +362,15 @@ mod navigation_tests {
         );
         click(&mut rt, "footer-web");
         assert!(rt.state.status.contains("Web Player"));
+        click(&mut rt, "top-library");
         click(&mut rt, "liked");
         assert_eq!(rt.state.page, Page::Liked);
         assert_eq!(rt.state.liked.len(), 4);
+        click(&mut rt, "top-library");
         click(&mut rt, "queue");
         assert_eq!(rt.state.page, Page::Queue);
         assert!(rt.state.current.is_some());
-        click(&mut rt, "search");
+        click(&mut rt, "search-submit");
         assert_eq!(rt.state.page, Page::Search);
         rt.state.query = rune::TextEdit::new("test");
         click(&mut rt, "search-submit");
@@ -377,9 +392,11 @@ mod navigation_tests {
         click(&mut rt, "shelf-playlist-1");
         assert_eq!(rt.state.page, Page::Playlist);
         assert_eq!(rt.state.selected.as_ref().unwrap().name, "Deep Focus");
+        click(&mut rt, "top-library");
         click(&mut rt, "local");
         assert_eq!(rt.state.page, Page::Local);
         assert!(rt.find("local-path").is_some());
+        click(&mut rt, "top-library");
         click(&mut rt, "sources");
         assert_eq!(rt.state.page, Page::Sources);
         assert!(rt.find("source-url").is_some());
@@ -518,6 +535,31 @@ mod navigation_tests {
         assert_eq!(rt.state.preferences.crossfade_seconds, 6);
         click(&mut rt, "settings-crossfade-off");
         assert_eq!(rt.state.preferences.crossfade_seconds, 0);
+    }
+
+    #[test]
+    fn library_drawer_releases_width_and_closes_on_selection() {
+        let env = Env {
+            system_dark: true,
+            scale: 1.0,
+        };
+        let mut s = State::new();
+        s.seed();
+        s.preferences.zoom_percent = 130;
+        let mut rt = Runtime::new(s, view::render, (740.0, 550.0), env);
+        rt.frame(0.);
+        assert!(rt.find("library-drawer").is_none());
+        let before = rt.find("home-card-0").unwrap();
+        click(&mut rt, "top-library");
+        assert!(rt.state.library_drawer_open);
+        assert!(rt.find("library-drawer").is_some());
+        assert_eq!(before, rt.find("home-card-0").unwrap());
+        click(&mut rt, "library-close");
+        assert!(!rt.state.library_drawer_open);
+        click(&mut rt, "top-library");
+        click(&mut rt, "library-0");
+        assert_eq!(rt.state.page, Page::Playlist);
+        assert!(!rt.state.library_drawer_open);
     }
 
     #[test]

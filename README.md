@@ -42,7 +42,7 @@ by the device's mixer; this does not claim bit-perfect output or Spotify Lossles
 
 Use the top bar to switch listeners, search local/catalog/Spotify music, or change Settings.
 Each profile keeps its own library, listening data, preferences, and Spotify session.
-The compact Your Library rail has filters, search, per-profile pins, and sorting. See
+The Your Library drawer has filters, search, per-profile pins, and sorting. It opens over the page instead of taking up permanent space. See
 [profiles and settings](docs/profiles-and-settings.md) for scope, sound options, and
 how to preview and exchange a public profile card.
 
@@ -101,7 +101,7 @@ cargo run --locked -- --scene home --prefer reduce-motion --snap home.png
 
 Snapshot scenes: `login`, `home`, `playlist`, `search`, `liked`, `queue`, `local`, `sources`,
 `orbit`, `orbit-mini`, `shortcuts`, `catalog`, `catalog-albums`, `catalog-detail`,
-`catalog-listening`, `catalog-sharing`, `profiles`, `settings`, `settings-es`, `settings-zoom`, and `settings-crossfade`.
+`catalog-listening`, `catalog-sharing`, `profiles`, `settings`, `settings-es`, `settings-zoom`, `settings-crossfade`, and `library-drawer`.
 The abstract playlist sleeves are drawn locally and are not official Spotify artwork.
 Page transitions, cover entrances, and press/hover feedback use Rune's system Reduce Motion preference.
 Headless rendering needs a compatible GPU adapter; Linux software Vulkan also works.
