@@ -50,9 +50,11 @@ to these services, only the search text you choose to submit.
 
 ## Browse Your Library and tune transitions
 
-Open **Your Library** from the top bar or with **Ctrl/⌘ + Shift + L**. It opens over the page instead
-of taking up space beside it. Press **Esc**, use its close button, or select a destination to close it.
-The library contains Files, Music sources, and, when connected to Spotify, Liked Songs and Queue.
+Toggle **Your Library** from the top bar or with **Ctrl/⌘ + Shift + L**. On wide windows it is
+docked on the left and stays open while browsing. Your profile remembers whether you hid it.
+On narrow windows it becomes an overlay to leave room for the page. Press **Esc**, use the close
+button, or pick a destination to dismiss the narrow overlay. The library contains Files, Music
+sources, and, when connected to Spotify, Liked Songs and Queue.
 
 **Your Library** has Playlist and Artist filters, search within the list, Recents and A–Z sorting,
 and per-profile pins. Open a row, use the play action on supported covers, or use the row’s actions

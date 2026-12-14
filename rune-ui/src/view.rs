@@ -240,25 +240,32 @@ pub fn render(s: &State, cx: &mut Cx<State>) -> El {
         cx.reduced_motion(true);
     }
     let (width, height) = cx.window_size();
-    let compact = width < 880.;
-    let inset = if compact { 13. } else { 22. };
-    let content_width = width - 2. * inset;
+    use crate::navigation as nav;
+    let docked = width >= nav::LIBRARY_DOCK_MIN_WIDTH;
+    let show_sidebar = docked && s.preferences.library_sidebar_open;
+    let inset = if width < 880. { 13. } else { 22. };
+    let sidebar_width = if show_sidebar {
+        nav::dock_width(s) + nav::LIBRARY_DOCK_GAP
+    } else {
+        0.
+    };
+    let content_width = width - 2. * inset - sidebar_width;
+    let compact = content_width < 880.;
     let reduce_glass = cx.system_reduced_transparency();
     let info = s.transport_info();
     let offline_page = matches!(
         s.page,
         Page::Search | Page::Local | Page::Sources | Page::Catalog | Page::Profile | Page::Settings
     );
-    let mut page = col()
-        .key("page-shell")
-        .w_full()
+    let mut main = col()
+        .key("main-column")
+        .grow(1.)
+        .min_w(0.)
+        .min_h(0.)
         .h_full()
-        .gap(if compact { 10. } else { 15. })
-        .padding(inset)
-        .fill(c(BG))
-        .child(crate::navigation::bar(s, width));
+        .gap(10.);
     if s.account.is_none() && !offline_page {
-        page = page.child(login(s, content_width, height - 66.).grow(1.).min_h(0.));
+        main = main.child(login(s, content_width, height - 66.).grow(1.).min_h(0.));
     } else {
         let selected = if s.page == Page::Playlist {
             s.selected
@@ -268,7 +275,7 @@ pub fn render(s: &State, cx: &mut Cx<State>) -> El {
         } else {
             ""
         };
-        page = page.child(
+        main = main.child(
             col()
                 .key(format!("scroll-{:?}-{selected}", s.page))
                 .grow(1.)
@@ -287,15 +294,34 @@ pub fn render(s: &State, cx: &mut Cx<State>) -> El {
                 ),
         );
     }
+    if s.account.is_some() && !offline_page && info.source == "idle" {
+        main = main.child(web_footer(s, compact));
+    }
+    let mut body = row()
+        .key("layout-body")
+        .w_full()
+        .grow(1.)
+        .min_h(0.)
+        .gap(nav::LIBRARY_DOCK_GAP);
+    if show_sidebar {
+        body = body.child(nav::dock(s));
+    }
+    let mut page = col()
+        .key("page-shell")
+        .w_full()
+        .h_full()
+        .gap(if compact { 10. } else { 15. })
+        .padding(inset)
+        .fill(c(BG))
+        .child(nav::bar(s, width, docked))
+        .child(body.child(main));
     if s.premium && s.devices_open {
         page = page.child(device_picker(s));
     }
     if info.source != "idle" {
         page = page.pb(if compact { 96. } else { 102. });
-    } else if s.account.is_some() && !offline_page {
-        page = page.child(web_footer(s, compact));
     }
-    overlays(s, &info, page, width, height, inset, reduce_glass)
+    overlays(s, &info, page, width, height, inset, reduce_glass, docked)
 }
 
 fn login(s: &State, width: f32, height: f32) -> El {
@@ -1003,8 +1029,28 @@ fn overlays(
     height: f32,
     inset: f32,
     solid: bool,
+    docked: bool,
 ) -> El {
-    let mut root = el().w_full().h_full().child(content);
+    let mut root =
+        el().w_full()
+            .h_full()
+            .child(content)
+            .key_layer(move |s: &mut State, event, tx| {
+                if event.mods.shift && event.is_command('l') {
+                    crate::navigation::toggle_library(s, tx, docked);
+                    return true;
+                }
+                if !docked
+                    && event.key == rune::Key::Escape
+                    && s.library_drawer_open
+                    && s.row_menu.is_none()
+                    && !s.shortcuts_open
+                {
+                    crate::navigation::close_library(s, tx, false);
+                    return true;
+                }
+                false
+            });
     if info.source != "idle" {
         let w = (if s.island_open { 536_f32 } else { 464. }).min(width - 32.);
         let h = if s.island_open {
@@ -1018,7 +1064,9 @@ fn overlays(
                 .raise(),
         );
     }
-    root = crate::navigation::drawer(root, s, width, height, inset);
+    if !docked {
+        root = crate::navigation::drawer(root, s, width, height, inset);
+    }
     if s.shortcuts_open {
         root = root.child(
             shortcuts_sheet(s, solid)

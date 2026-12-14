@@ -1,4 +1,4 @@
-//! A one-row navigation bar and a library that doesn't take page width.
+//! Shared navigation with a docked desktop library and a compact-window drawer.
 use crate::{
     backend::Cmd,
     state::{Page, State},
@@ -219,7 +219,23 @@ fn link(
     })
 }
 
-pub fn open_library(s: &mut State, tx: &mut rune::Tx) {
+pub const LIBRARY_DOCK_MIN_WIDTH: f32 = 1040.;
+pub const LIBRARY_DOCK_GAP: f32 = 14.;
+
+pub fn dock_width(s: &State) -> f32 {
+    if s.library_rail_expanded { 352. } else { 278. }
+}
+
+pub fn toggle_library(s: &mut State, tx: &mut rune::Tx, docked: bool) {
+    if docked {
+        s.library_drawer_open = false;
+        s.preferences.library_sidebar_open = !s.preferences.library_sidebar_open;
+        s.save_preferences();
+        if !s.preferences.library_sidebar_open {
+            tx.focus("top-library", false);
+        }
+        return;
+    }
     s.library_drawer_open = !s.library_drawer_open;
     if s.library_drawer_open {
         s.shortcuts_open = false;
@@ -229,13 +245,23 @@ pub fn open_library(s: &mut State, tx: &mut rune::Tx) {
     }
 }
 
-pub fn close_library(s: &mut State, tx: &mut rune::Tx) {
-    s.library_drawer_open = false;
+pub fn close_library(s: &mut State, tx: &mut rune::Tx, docked: bool) {
+    if docked {
+        s.preferences.library_sidebar_open = false;
+        s.save_preferences();
+    } else {
+        s.library_drawer_open = false;
+    }
     tx.focus("top-library", false);
 }
 
-pub fn bar(s: &State, width: f32) -> El {
+pub fn bar(s: &State, width: f32, docked: bool) -> El {
     let l = s.preferences.language;
+    let library_open = if docked {
+        s.preferences.library_sidebar_open
+    } else {
+        s.library_drawer_open
+    };
     let wide = width >= 900.;
     let very_small = width < 630.;
     let brand = row().gap(7.).center_y().child(artwork(28., 1));
@@ -320,14 +346,17 @@ pub fn bar(s: &State, width: f32) -> El {
             s,
             wide,
         ))
-        .child(destination(
-            "top-library",
-            l.tr("Library", "Biblioteca"),
-            Icon::Library,
-            s.library_drawer_open,
-            wide,
-            open_library,
-        ))
+        .child(
+            destination(
+                "top-library",
+                l.tr("Library", "Biblioteca"),
+                Icon::Library,
+                library_open,
+                wide,
+                move |s, tx| toggle_library(s, tx, docked),
+            )
+            .expanded(library_open),
+        )
         .child(link(
             "catalog",
             l.tr("Catalog", "Catálogo"),
@@ -362,21 +391,14 @@ pub fn bar(s: &State, width: f32) -> El {
         ))
 }
 
-pub fn drawer(root: El, s: &State, width: f32, height: f32, inset: f32) -> El {
-    if !s.library_drawer_open {
-        return root;
-    }
+pub fn dock(s: &State) -> El {
+    panel(s, dock_width(s), true).shrink_by(0.).h_full()
+}
+
+fn panel(s: &State, pane_width: f32, docked: bool) -> El {
     let l = s.preferences.language;
-    let top = inset + 50.;
-    let available = (width - 2. * inset).max(170.);
-    let pane_width = (if s.library_rail_expanded {
-        420_f32
-    } else {
-        318.
-    })
-    .min(available);
-    let pane_height = (height - top - inset).max(160.);
-    let compact = pane_width < 280.;
+    // Keep labels on the desktop; the compact rail treatment is for the phone drawer.
+    let compact = !docked && pane_width < 280.;
     let mut links = row()
         .w_full()
         .h(38.)
@@ -442,8 +464,37 @@ pub fn drawer(root: El, s: &State, width: f32, height: f32, inset: f32) -> El {
         Icon::Close,
         false,
         false,
-        close_library,
+        move |s, tx| close_library(s, tx, docked),
     ));
+    col()
+        .key(if docked {
+            "library-sidebar"
+        } else {
+            "library-drawer"
+        })
+        .w(pane_width)
+        .radius(12.)
+        .padding(8.)
+        .gap(5.)
+        .fill(c(0x161616))
+        .border(1., c(LINE))
+        .child(links)
+        .child(crate::library_rail::render(s, compact).grow(1.).min_h(0.))
+}
+
+pub fn drawer(root: El, s: &State, width: f32, height: f32, inset: f32) -> El {
+    if !s.library_drawer_open {
+        return root;
+    }
+    let top = inset + 50.;
+    let available = (width - 2. * inset).max(170.);
+    let pane_width = (if s.library_rail_expanded {
+        420_f32
+    } else {
+        318.
+    })
+    .min(available);
+    let pane_height = (height - top - inset).max(160.);
     root.child(
         el().key("library-scrim")
             .absolute(0., top)
@@ -451,23 +502,15 @@ pub fn drawer(root: El, s: &State, width: f32, height: f32, inset: f32) -> El {
             .fill(c(BG).alpha(0.52))
             .raise()
             .transition_motion(Curve::tween(0.14, Easing::EASE_OUT), Anim::INSTANT)
-            .on_press(close_library),
+            .on_press(|s: &mut State, tx: &mut rune::Tx| close_library(s, tx, false)),
     )
     .child(
         reveal(
-            col()
-                .key("library-drawer")
+            panel(s, pane_width, false)
                 .absolute(inset, top)
-                .size(pane_width, pane_height)
-                .radius(12.)
-                .padding(8.)
-                .gap(5.)
-                .fill(c(0x161616))
-                .border(1., c(LINE))
+                .h(pane_height)
                 .shadow(7., 28., c(0x050505).alpha(0.68))
-                .raise()
-                .child(links)
-                .child(crate::library_rail::render(s, compact).grow(1.).min_h(0.)),
+                .raise(),
             -5.,
             0.19,
         )

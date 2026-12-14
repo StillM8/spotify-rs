@@ -268,18 +268,10 @@ fn window_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
             s.shortcuts_open = false;
             return true;
         }
-        if s.library_drawer_open {
-            navigation::close_library(s, tx);
-            return true;
-        }
         if s.island_open {
             s.island_open = false;
             return true;
         }
-    }
-    if event.mods.shift && event.is_command('l') {
-        navigation::open_library(s, tx);
-        return true;
     }
     if tx.text_focused() {
         return false;
@@ -366,11 +358,9 @@ mod navigation_tests {
         );
         click(&mut rt, "footer-web");
         assert!(rt.state.status.contains("Web Player"));
-        click(&mut rt, "top-library");
         click(&mut rt, "liked");
         assert_eq!(rt.state.page, Page::Liked);
         assert_eq!(rt.state.liked.len(), 4);
-        click(&mut rt, "top-library");
         click(&mut rt, "queue");
         assert_eq!(rt.state.page, Page::Queue);
         assert!(rt.state.current.is_some());
@@ -476,7 +466,7 @@ mod navigation_tests {
         rt.pointer_move(1., 1.);
         settle(&mut rt);
         assert_eq!(node(&rt, "source-save-0").opacity, 0.);
-        for _ in 0..25 {
+        for _ in 0..rt.elements().iter().filter(|e| e.focusable).count() + 1 {
             rt.key(KeyEvent::from(Key::Tab));
             rt.frame(0.);
             if node(&rt, "source-save-0").focused {
@@ -681,6 +671,63 @@ mod navigation_tests {
         assert_eq!(rt.state.preferences.crossfade_seconds, 6);
         click(&mut rt, "settings-crossfade-off");
         assert_eq!(rt.state.preferences.crossfade_seconds, 0);
+    }
+
+    #[test]
+    fn desktop_library_stays_docked_and_respects_toggle_after_resize() {
+        let mut s = State::new();
+        s.seed();
+        s.preferences.animated_art = false;
+        let mut rt = Runtime::new(s, view::render, (1280., 800.), Env::new(true, 1.0));
+        rt.frame(0.);
+        assert!(rt.find("library-sidebar").is_some());
+        assert!(rt.find("library-scrim").is_none());
+        let left = rt.presented("library-sidebar").unwrap().0;
+        let right = rt.presented("main-column").unwrap().0;
+        assert!(right[0] >= left[0] + left[2]);
+        assert!(left[3] > 0. && right[3] > 0.);
+        click(&mut rt, "library-0");
+        assert_eq!(rt.state.page, Page::Playlist);
+        assert!(rt.find("library-sidebar").is_some());
+        click(&mut rt, "local");
+        assert_eq!(rt.state.page, Page::Local);
+        assert!(rt.find("library-sidebar").is_some());
+        click(&mut rt, "catalog");
+        assert_eq!(rt.state.page, Page::Catalog);
+        assert!(rt.find("library-sidebar").is_some());
+        click(&mut rt, "top-library");
+        assert!(!rt.state.preferences.library_sidebar_open);
+        assert!(rt.find("library-sidebar").is_none());
+        assert!(rt.presented("main-column").unwrap().0[2] > right[2]);
+
+        let shortcut = || KeyEvent {
+            key: Key::Command('l'),
+            mods: rune::Mods {
+                shift: true,
+                cmd: true,
+                ctrl: true,
+                ..rune::Mods::NONE
+            },
+        };
+        rt.key(shortcut());
+        rt.frame(0.);
+        assert!(rt.state.preferences.library_sidebar_open);
+        assert!(rt.find("library-sidebar").is_some());
+
+        rt.set_viewport((390., 800.), 1.);
+        rt.frame(0.);
+        assert!(rt.find("library-sidebar").is_none());
+        assert!(rt.find("library-drawer").is_none());
+        rt.key(shortcut());
+        rt.frame(0.);
+        assert!(rt.state.library_drawer_open);
+        assert!(rt.state.preferences.library_sidebar_open);
+        rt.key(KeyEvent::from(Key::Escape));
+        rt.frame(0.);
+        assert!(!rt.state.library_drawer_open);
+        rt.set_viewport((1280., 800.), 1.);
+        rt.frame(0.);
+        assert!(rt.find("library-sidebar").is_some());
     }
 
     #[test]
