@@ -7,6 +7,8 @@ use rune::TextEdit;
 pub enum Page {
     #[default]
     Home,
+    Explore,
+    SpotifyConnect,
     Search,
     Playlist,
     Liked,
@@ -82,6 +84,7 @@ pub struct State {
     pub library_rail: crate::library_rail::LibraryRail,
     pub library_rail_expanded: bool,
     pub library_drawer_open: bool,
+    pub explore_server: bool,
     pub library_status: String,
     #[cfg(target_os = "android")]
     pub android_import: Option<crate::android_import::Import>,
@@ -155,6 +158,7 @@ impl State {
             library_rail: Default::default(),
             library_rail_expanded: false,
             library_drawer_open: false,
+            explore_server: false,
             library_status: String::new(),
             #[cfg(target_os = "android")]
             android_import: None,
@@ -239,6 +243,9 @@ impl State {
                         "Connected. Couldn’t save the server address for next time.".into();
                 }
             }
+            Ok(Reply::Browse(tracks)) => {
+                self.source.finish_browse(tracks);
+            }
             Ok(Reply::Tracks(tracks)) => {
                 self.source.status = if tracks.is_empty() {
                     "No matching MP3 or FLAC tracks.".into()
@@ -264,7 +271,7 @@ impl State {
                     self.source.status =
                         format!("Downloaded to this device. {}", self.library_status);
                 }
-                Err(error) => self.source.status = error,
+                Err(error) => self.source.report_error(error),
             },
             Err(error) => self.source.status = error,
         }
@@ -344,6 +351,9 @@ impl State {
         self.scrub = None;
         self.page = page;
         self.pending = false;
+        if page == Page::Explore && self.explore_server {
+            self.source.browse(false);
+        }
         if self.demo {
             if page == Page::Liked {
                 self.liked = demo_tracks();

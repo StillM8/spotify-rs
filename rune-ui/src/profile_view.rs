@@ -9,12 +9,16 @@ use crate::{
 };
 use rune::{El, TextEdit, TextStyle, col, row, text_input};
 
-pub fn render(s: &State, compact: bool) -> El {
+pub fn render(s: &State, compact: bool, phone: bool) -> El {
     let language = s.preferences.language;
     let t = |en, es| language.tr(en, es);
     let selected = s.profiles.active();
     let profile = &s.profile_panel;
-    let mut root = col().key("profiles-view").w_full().gap(14.).child(
+    let mut root = col().key("profiles-view").w_full().gap(14.).child(if phone {
+        row().w_full().center_y().gap(8.)
+            .child(display(t("Profiles", "Perfiles"), 32.).grow(1.).min_w(0.))
+            .child(button("top-settings", t("Settings", "Ajustes"), false, |s| s.navigate(Page::Settings)).h(44.))
+    } else {
         row()
             .w_full()
             .center_y()
@@ -52,15 +56,17 @@ pub fn render(s: &State, compact: bool) -> El {
             .child(artwork(
                 if compact { 60. } else { 87. },
                 ink(&selected.name),
-            )),
-    );
+            ))
+    });
     if !profile.message.is_empty() {
         root = root.child(label(&profile.message, 12., 600., ACCENT).wrap());
     }
 
-    let mut profiles = panel()
-        .child(display(t("On this device", "En este dispositivo"), 25.))
-        .child(
+    let mut profiles = panel().child(if phone {
+        label(t("On this device", "En este dispositivo"), 17., 720., PRIMARY)
+    } else { display(t("On this device", "En este dispositivo"), 25.) });
+    if !phone {
+        profiles = profiles.child(
             label(
                 t(
                     "Only the selected profile plays. Saved sign-ins stay with their profile.",
@@ -72,6 +78,7 @@ pub fn render(s: &State, compact: bool) -> El {
             )
             .wrap(),
         );
+    }
     for p in s.profiles.entries() {
         let active = p.id == selected.id;
         let id = p.id.clone();
@@ -83,7 +90,7 @@ pub fn render(s: &State, compact: bool) -> El {
                 t("Switch", "Cambiar"),
                 false,
                 move |s| s.activate_profile(&id),
-            )
+            ).h(if phone { 44. } else { 36. })
         };
         profiles = profiles.child(
             row()
@@ -105,17 +112,26 @@ pub fn render(s: &State, compact: bool) -> El {
                 .child(action),
         );
     }
-    profiles = profiles
-        .child(row().w_full().center_y().gap(7.)
+    if phone {
+        profiles = profiles.child(row().child(button("profile-manage", if profile.manage_open {
+            t("Done", "Listo")
+        } else { t("Manage profiles", "Gestionar perfiles") }, false, |s| {
+            s.profile_panel.manage_open = !s.profile_panel.manage_open;
+        }).h(44.).expanded(profile.manage_open)));
+    }
+    if !phone || profile.manage_open {
+        profiles = profiles.child(row().w_full().center_y().gap(7.)
             .child(field("profile-create-name", t("New profile name", "Nombre del nuevo perfil"), &profile.create_name, |s| &mut s.profile_panel.create_name))
             .child(button("profile-create", t("Add profile", "Añadir perfil"), true, State::create_profile)))
         .child(row().w_full().center_y().gap(7.)
             .child(field("profile-rename-name", t("Rename active profile", "Renombrar perfil activo"), &profile.rename_name, |s| &mut s.profile_panel.rename_name))
             .child(button("profile-rename", t("Rename", "Renombrar"), false, State::rename_profile)))
         .child(label(t("Local profiles are not password-protected. Use separate OS logins for privacy on a shared computer.", "Los perfiles locales no tienen contraseña. Usa cuentas del sistema separadas para mayor privacidad."), 11., 540., MUTED).wrap());
+    }
     root = root.child(profiles);
 
-    let spotify = panel().child(display(t("Spotify session", "Sesión de Spotify"), 25.))
+    let spotify = panel().child(if phone { label("Spotify", 17., 720., PRIMARY) }
+        else { display(t("Spotify session", "Sesión de Spotify"), 25.) })
         .child(if let Some(name) = &s.account {
             row().w_full().center_y().gap(8.)
                 .child(label(name, 13., 670., PRIMARY).grow(1.).min_w(0.).truncate_fade())
@@ -126,12 +142,22 @@ pub fn render(s: &State, compact: bool) -> El {
         } else {
             row().w_full().center_y().gap(8.)
                 .child(label(t("Not signed in", "Sin sesión"), 13., 560., MUTED).grow(1.))
-                .child(button("profile-spotify-login", t("Connect Spotify", "Conectar Spotify"), false, |s| s.navigate(Page::Home)))
+                .child(spotify_entry(t(if cfg!(target_os = "android") { "Open Spotify" } else { "Connect Spotify" },
+                    if cfg!(target_os = "android") { "Abrir Spotify" } else { "Conectar Spotify" }), phone))
         })
-        .child(label(t("Choose the intended account on Spotify’s website. Rune never asks for your Spotify password.", "Elige la cuenta en el sitio de Spotify. Rune nunca solicita tu contraseña de Spotify."), 11., 540., MUTED).wrap());
+        .child(if phone { rune::el() } else {
+            label(t("Choose the intended account on Spotify’s website. Rune never asks for your Spotify password.", "Elige la cuenta en el sitio de Spotify. Rune nunca solicita tu contraseña de Spotify."), 11., 540., MUTED).wrap()
+        });
     root = root.child(spotify);
 
-    let mut card = panel().child(display(t("Public profile card", "Tarjeta de perfil"), 25.))
+    if phone {
+        root = root.child(row().child(button("profile-card-toggle", t("Public profile card", "Tarjeta de perfil"),
+            false, |s| s.profile_panel.share_open = !s.profile_panel.share_open).h(44.).expanded(profile.share_open)));
+        if !profile.share_open { return root; }
+    }
+
+    let mut card = panel().child(if phone { label(t("Public profile card", "Tarjeta de perfil"), 17., 720., PRIMARY) }
+        else { display(t("Public profile card", "Tarjeta de perfil"), 25.) })
         .child(label(t("Share an alias and the highlights you choose. Rune never posts it automatically.", "Comparte un alias y los datos que elijas. Rune nunca publica la tarjeta automáticamente."), 12., 550., MUTED).wrap())
         .child(field("profile-public-alias", t("Public display name (type an alias)", "Nombre público (escribe un alias)"),
             &profile.public_name, |s| &mut s.profile_panel.public_name))
@@ -185,6 +211,19 @@ pub fn render(s: &State, compact: bool) -> El {
         ));
     }
     root.child(card)
+}
+
+fn spotify_entry(title: &str, phone: bool) -> El {
+    let entry = button("profile-spotify-login", title, false, |s| s.navigate(Page::SpotifyConnect))
+        .h(if phone { 44. } else { 36. });
+    #[cfg(not(target_os = "android"))]
+    return entry;
+    #[cfg(target_os = "android")]
+    entry.on_press(|s: &mut State, tx: &mut rune::Tx| {
+        if tx.open_url_then("https://open.spotify.com/", |s: &mut State, result, _| {
+            if result.is_err() { s.status = "Couldn’t open Spotify.".into(); }
+        }).is_err() { s.status = "Couldn’t open Spotify.".into(); }
+    })
 }
 
 fn panel() -> El {

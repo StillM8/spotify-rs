@@ -11,6 +11,7 @@ mod catalog_view;
 mod config;
 mod control_api;
 mod discovery;
+mod explore_view;
 mod library;
 mod library_rail;
 mod listening;
@@ -186,6 +187,11 @@ pub fn start() {
             }),
             ("login", |s| s.demo = true),
             ("home", |s| s.seed()),
+            ("phone-stats", |s| {
+                s.demo = true;
+                s.discovery.seed_insights();
+                s.navigate(state::Page::Home);
+            }),
             ("library-drawer", |s| {
                 s.seed();
                 s.library_drawer_open = true;
@@ -799,6 +805,70 @@ mod navigation_tests {
         click(&mut rt, "library-0");
         assert_eq!(rt.state.page, Page::Playlist);
         assert!(!rt.state.library_drawer_open);
+    }
+
+
+    #[test]
+    fn phone_navigation_is_thumb_reachable_and_keeps_catalog_separate() {
+        let mut s = State::new();
+        s.demo = true;
+        let mut rt = Runtime::new(s, view::render, (320., 620.), Env::new(true, 1.0));
+        rt.frame(0.);
+        let (lib_x, lib_y) = rt.find("top-library").unwrap();
+        let (search_x, search_y) = rt.find("top-search").unwrap();
+        let (_, home_y) = rt.find("home").unwrap();
+        assert!(lib_x < search_x && (lib_y - search_y).abs() < 4.);
+        assert!(home_y > 530.);
+        assert!(rt.find("home-stats").is_some());
+        assert!(rt.find("stats-privacy").is_some());
+        assert!(rt.find("query").is_none());
+        click(&mut rt, "top-library");
+        assert!(rt.find("library-drawer").is_some());
+        click(&mut rt, "library-close");
+        click(&mut rt, "explore");
+        assert_eq!(rt.state.page, Page::Explore);
+        assert!(rt.find("explore-import").is_some());
+        assert!(rt.find("catalog-body").is_none());
+        click(&mut rt, "explore-server");
+        assert!(rt.find("explore-connect").is_some());
+        click(&mut rt, "catalog");
+        assert!(rt.find("catalog-body").is_some());
+        assert!(rt.find("explore-view").is_none());
+        click(&mut rt, "top-profile");
+        assert!(rt.find("profile-public-alias").is_none());
+        click(&mut rt, "profile-manage");
+        assert!(rt.find("profile-create").is_some());
+        click(&mut rt, "top-settings");
+        assert!(rt.find("settings-page").is_some());
+        click(&mut rt, "top-search");
+        assert_eq!(rt.state.page, Page::Search);
+        assert!(rt.find("query").is_some());
+    }
+
+    #[test]
+    fn phone_explore_lists_device_and_server_tracks_separately() {
+        let file = tempfile::Builder::new().suffix(".flac").tempfile().unwrap();
+        std::fs::write(file.path(), b"fLaC").unwrap(); // indexed, never decoded in this layout test
+        let mut s = State::new();
+        s.demo = true;
+        s.library.add(file.path()).unwrap();
+        s.source.connected = true;
+        s.source.finish_browse(vec![serde_json::from_value(serde_json::json!({
+            "id": "fixture", "title": "A home server track", "artist": "Test Artist", "suffix": "mp3"
+        })).unwrap()]);
+        s.seed_transport_demo();
+        let mut rt = Runtime::new(s, view::render, (390., 844.), Env::new(true, 1.0));
+        rt.frame(0.);
+        click(&mut rt, "explore");
+        assert!(rt.find("local-row-0").is_some());
+        assert!(rt.find("source-row-0").is_none());
+        click(&mut rt, "explore-server");
+        assert!(rt.find("source-row-0").is_some());
+        assert!(rt.find("local-row-0").is_none());
+        assert!(rt.find("catalog-body").is_none());
+        let (_, player_y) = rt.find("island-toggle").unwrap();
+        let (_, tabs_y) = rt.find("explore").unwrap();
+        assert!(player_y + 42. < tabs_y);
     }
 
     #[test]

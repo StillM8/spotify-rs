@@ -27,6 +27,10 @@ pub struct Source {
     pub api_key_mode: bool,
     pub query: TextEdit,
     pub tracks: Vec<Track>,
+    pub browse_tracks: Vec<Track>,
+    pub browse_status: Option<String>,
+    browse_attempted: bool,
+    browsing: bool,
     pub current_track: Option<String>,
     pub status: String,
     pub busy: bool,
@@ -47,6 +51,10 @@ impl Default for Source {
             api_key_mode: false,
             query: TextEdit::new(""),
             tracks: Vec::new(),
+            browse_tracks: Vec::new(),
+            browse_status: None,
+            browse_attempted: false,
+            browsing: false,
             current_track: None,
             status: String::new(),
             busy: false,
@@ -88,12 +96,14 @@ impl Track {
 pub enum Reply {
     Connected,
     Tracks(Vec<Track>),
+    Browse(Vec<Track>),
     Audio(NamedTempFile, bool, Track),
 }
 
 enum Action {
     Connect,
     Search(String),
+    Browse,
     Audio(Track, bool, Option<PathBuf>),
 }
 
@@ -237,6 +247,7 @@ impl Source {
             .expose_secret(|password| SecretString::new(password.to_owned()));
         self.connected = false;
         self.tracks.clear();
+        self.clear_browse();
         self.current_track = None;
         let auth = if self.api_key_mode {
             Auth::ApiKey(secret)
@@ -259,8 +270,44 @@ impl Source {
         self.busy = false;
         self.password = SecretInput::new("");
         self.tracks.clear();
+        self.clear_browse();
         self.current_track = None;
         self.status = "Disconnected.".into();
+    }
+
+    fn clear_browse(&mut self) {
+        self.browse_tracks.clear();
+        self.browse_status = None;
+        self.browse_attempted = false;
+        self.browsing = false;
+    }
+
+    pub fn browse(&mut self, refresh: bool) {
+        if !self.connected || self.busy || (!refresh && self.browse_attempted) {
+            return;
+        }
+        self.browse_attempted = true;
+        self.browsing = true;
+        self.browse_status = Some("Loading tracks from your server…".into());
+        self.dispatch(Action::Browse, "Loading tracks from your server…");
+        if !self.busy {
+            self.report_error(self.status.clone());
+        }
+    }
+
+    pub fn finish_browse(&mut self, tracks: Vec<Track>) {
+        self.browsing = false;
+        self.browse_status = tracks.is_empty().then(|| "No MP3 or FLAC tracks were returned.".into());
+        self.browse_tracks = tracks;
+        self.status.clear();
+    }
+
+    pub fn report_error(&mut self, error: String) {
+        if self.browsing {
+            self.browsing = false;
+            self.browse_status = Some(error.clone());
+        }
+        self.status = error;
     }
 
     pub fn search(&mut self) {
@@ -412,6 +459,16 @@ impl Connection {
                 let response = self.get(&client, "ping", &[]).await?;
                 envelope(response).await?;
                 Ok(Reply::Connected)
+            }
+            Action::Browse => {
+                let response = self.get(&client, "getRandomSongs", &[("size", "32")]).await?;
+                let body = envelope(response).await?;
+                let mut seen = std::collections::HashSet::new();
+                Ok(Reply::Browse(
+                    body.random_songs.unwrap_or_default().song.into_iter()
+                        .filter(|item| item.ext().is_some() && seen.insert(item.id.clone()))
+                        .take(32).collect(),
+                ))
             }
             Action::Search(query) => {
                 let response = self
@@ -584,6 +641,8 @@ struct Body {
     status: String,
     #[serde(rename = "searchResult3")]
     search_result: Option<SearchResult>,
+    #[serde(rename = "randomSongs")]
+    random_songs: Option<SearchResult>,
 }
 
 #[derive(Default, Deserialize)]
@@ -623,6 +682,37 @@ pub fn keep_download(file: NamedTempFile) -> Result<PathBuf, String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    #[ignore = "requires the isolated OpenSubsonic audio fixture"]
+    fn explore_browses_a_real_fixture_and_preserves_catalog_separation() {
+        let address = std::env::var("RUNE_BROWSE_FIXTURE").unwrap();
+        let expected = std::env::var("RUNE_BROWSE_TITLE").unwrap();
+        let mut state = crate::state::State::new();
+        state.source.address = TextEdit::new(&address);
+        state.source.username = TextEdit::new("admin");
+        state.source.password = SecretInput::new("admin");
+        state.source.connect();
+        let settle = |state: &mut crate::state::State| {
+            let until = std::time::Instant::now() + Duration::from_secs(10);
+            while state.source.busy {
+                assert!(std::time::Instant::now() < until, "fixture timed out");
+                state.poll_source();
+                std::thread::sleep(Duration::from_millis(12));
+            }
+        };
+        settle(&mut state);
+        assert!(state.source.connected, "{}", state.source.status);
+        state.explore_server = true;
+        state.navigate(crate::state::Page::Explore);
+        settle(&mut state);
+        assert!(state.source.browse_tracks.iter().any(|track| track.title == expected),
+            "{:?}", state.source.browse_status);
+        assert!(state.source.tracks.is_empty(), "browsing must not alter server search results");
+        assert!(!state.discovery.catalog.entries().iter().any(|record| record.title == expected));
+        state.source.disconnect();
+        assert!(state.source.browse_tracks.is_empty());
+    }
+
     use super::*;
     #[test]
     fn preserves_prefix_and_rejects_insecure_servers() {

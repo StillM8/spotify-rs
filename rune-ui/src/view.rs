@@ -238,6 +238,12 @@ pub fn render(s: &State, cx: &mut Cx<State>) -> El {
     let bottom = bottom.max(cx.keyboard_inset());
     let (width, height) = ((width - left - right).max(1.), (height - top - bottom).max(1.));
     use crate::navigation as nav;
+    let phone = width < nav::PHONE_MAX_WIDTH;
+    #[cfg(target_os = "android")]
+    let keyboard_visible = cx.keyboard_inset() > 0.;
+    #[cfg(not(target_os = "android"))]
+    let keyboard_visible = false;
+    let phone_tabs = phone && !keyboard_visible;
     let docked = width >= nav::LIBRARY_DOCK_MIN_WIDTH;
     let show_sidebar = docked && s.preferences.library_sidebar_open;
     let inset = if width < 880. { 13. } else { 22. };
@@ -250,10 +256,11 @@ pub fn render(s: &State, cx: &mut Cx<State>) -> El {
     let compact = content_width < 880.;
     let reduce_glass = cx.system_reduced_transparency();
     let info = s.transport_info();
+    let show_player = (!phone || !keyboard_visible) && info.source != "idle";
     let offline_page = matches!(
         s.page,
-        Page::Search | Page::Local | Page::Sources | Page::Catalog | Page::Profile | Page::Settings
-    );
+        Page::Explore | Page::Search | Page::Local | Page::Sources | Page::Catalog | Page::Profile | Page::Settings
+    ) || (phone && s.page == Page::Home);
     let mut main = col()
         .key("main-column")
         .grow(1.)
@@ -261,7 +268,7 @@ pub fn render(s: &State, cx: &mut Cx<State>) -> El {
         .min_h(0.)
         .h_full()
         .gap(10.);
-    if s.account.is_none() && !offline_page {
+    if s.page == Page::SpotifyConnect || (s.account.is_none() && !offline_page) {
         main = main.child(login(s, content_width, height - 66.).grow(1.).min_h(0.));
     } else {
         let selected = if s.page == Page::Playlist {
@@ -282,7 +289,7 @@ pub fn render(s: &State, cx: &mut Cx<State>) -> El {
                 .transition_motion(Anim::INSTANT, Anim::INSTANT)
                 .child(
                     reveal(
-                        content(s, compact, content_width, height, !cx.hover_none())
+                        content(s, compact, phone, content_width, height, !phone && !cx.hover_none())
                             .key(format!("page-{:?}-{selected}", s.page)),
                         8.,
                         0.23,
@@ -291,7 +298,7 @@ pub fn render(s: &State, cx: &mut Cx<State>) -> El {
                 ),
         );
     }
-    if s.account.is_some() && !offline_page && info.source == "idle" {
+    if !phone && s.account.is_some() && !offline_page && info.source == "idle" {
         main = main.child(web_footer(s, compact));
     }
     let mut body = row()
@@ -310,15 +317,20 @@ pub fn render(s: &State, cx: &mut Cx<State>) -> El {
         .gap(if compact { 10. } else { 15. })
         .padding(inset)
         .fill(c(BG))
-        .child(nav::bar(s, width, docked))
+        .child(if phone { nav::phone_bar(s) } else { nav::bar(s, width, docked) })
         .child(body.child(main));
     if s.premium && s.devices_open {
         page = page.child(device_picker(s));
     }
-    if info.source != "idle" {
+    if phone_tabs {
+        if show_player {
+            page = page.child(el().h(64.).shrink_by(0.));
+        }
+        page = page.child(nav::phone_tabs(s));
+    } else if show_player {
         page = page.pb(if compact { 96. } else { 102. });
     }
-    let page = overlays(s, &info, page, width, height, inset, reduce_glass, docked);
+    let page = overlays(s, &info, page, width, height, inset, reduce_glass, docked, show_player, phone_tabs);
     #[cfg(target_os = "android")]
     return col().w_full().h_full().pt(top).pr(right).pb(bottom).pl(left).fill(c(BG)).child(page);
     #[cfg(not(target_os = "android"))]
@@ -506,7 +518,7 @@ fn login(s: &State, width: f32, height: f32) -> El {
         .child(composition.child(panel))
 }
 
-fn content(s: &State, compact: bool, width: f32, height: f32, hover_reveal: bool) -> El {
+fn content(s: &State, compact: bool, phone: bool, width: f32, height: f32, hover_reveal: bool) -> El {
     let mut section = col().w_full().gap(15.).pb(12.);
     if !s.status.is_empty() {
         section = section.child(
@@ -528,14 +540,22 @@ fn content(s: &State, compact: bool, width: f32, height: f32, hover_reveal: bool
         );
     }
     match s.page {
+        Page::Home if phone => section.child(crate::explore_view::stats(s)),
         Page::Home => section.child(home(s, compact, width, height)),
-        Page::Search => section.child(crate::search_view::render(s, compact, hover_reveal)),
-        Page::Profile => section.child(crate::profile_view::render(s, compact)),
+        Page::Explore => section.child(crate::explore_view::render(s, hover_reveal)),
+        Page::SpotifyConnect => section.child(login(s, width, height)),
+        Page::Search => {
+            let section = if phone {
+                section.child(crate::navigation::search_box(s).grow(0.).w_full())
+            } else { section };
+            section.child(crate::search_view::render(s, compact, hover_reveal))
+        }
+        Page::Profile => section.child(crate::profile_view::render(s, compact, phone)),
         Page::Settings => section.child(crate::settings_view::render(s, width)),
         Page::Playlist => section.child(playlist(s, compact, hover_reveal)),
         Page::Local => section.child(local_view(s, hover_reveal)),
         Page::Sources => section.child(sources_view(s, compact, hover_reveal)),
-        Page::Catalog => section.child(crate::catalog_view::catalog(s, compact)),
+        Page::Catalog => section.child(crate::catalog_view::catalog(s, compact, phone)),
         Page::Liked => {
             let section = section.child(hero(
                 "COLLECTION",
@@ -1052,6 +1072,8 @@ fn overlays(
     inset: f32,
     solid: bool,
     docked: bool,
+    show_player: bool,
+    phone_tabs: bool,
 ) -> El {
     let mut root =
         el().w_full()
@@ -1073,16 +1095,17 @@ fn overlays(
                 }
                 false
             });
-    if info.source != "idle" {
-        let w = (if s.island_open { 536_f32 } else { 464. }).min(width - 32.);
+    if show_player {
+        let w = (if s.island_open { 536_f32 } else { 464. }).min(width - if phone_tabs { inset * 2. } else { 32. });
         let h = if s.island_open {
             if info.source == "spotify" { 216. } else { 176. }
         } else {
             68.
         };
+        let base = if phone_tabs { inset + crate::navigation::PHONE_TABS_HEIGHT + 7. } else { 17. };
         root = root.child(
             orbit_island(s, info, w, h, solid)
-                .absolute((width - w) * 0.5, height - h - 17.)
+                .absolute((width - w) * 0.5, (height - h - base).max(0.))
                 .raise(),
         );
     }
@@ -1858,6 +1881,12 @@ fn local_view(s: &State, hover_reveal: bool) -> El {
             .wrap(),
         );
     }
+    page.child(device_tracks(s, hover_reveal))
+}
+
+pub(crate) fn device_tracks(s: &State, hover_reveal: bool) -> El {
+    let audio = s.local_audio.snapshot();
+    let mut page = col().w_full().gap(5.);
     let can_pause = audio.error.is_none()
         && audio.duration.is_some_and(|d| audio.position < d)
         && !audio.loading;
@@ -2124,6 +2153,17 @@ fn sources_view(s: &State, compact: bool, hover_reveal: bool) -> El {
                 .key("source-status"),
         );
     }
+    if !source.tracks.is_empty() {
+        page = page.child(kicker("SERVER RESULTS", MUTED));
+    }
+    page.child(server_tracks(s, &source.tracks, hover_reveal))
+        .child(row().child(button("sources-local", "Open local library", false, |s| s.navigate(Page::Local))))
+        .child(label("Spotify’s own offline downloads stay in the official app.", 11., 520., MUTED).wrap())
+}
+
+pub(crate) fn server_tracks(s: &State, tracks: &[crate::server::Track], hover_reveal: bool) -> El {
+    let source = &s.source;
+    let mut page = col().w_full().gap(6.);
     let info = s.transport_info();
     let audio = s.local_audio.snapshot();
     let from_server = info.source == "local" && s.server_track_label.is_some();
@@ -2171,10 +2211,7 @@ fn sources_view(s: &State, compact: bool, hover_reveal: bool) -> El {
                 .child(label(duration(info.position_ms), 11., 650., MUTED)),
         );
     }
-    if !source.tracks.is_empty() {
-        page = page.child(kicker("SERVER RESULTS", MUTED));
-    }
-    for (i, track) in source.tracks.iter().enumerate() {
+    for (i, track) in tracks.iter().enumerate() {
         let id = format!("server-{}", track.id());
         let current = from_server
             && source.current_track.as_deref() == Some(track.id())
@@ -2294,8 +2331,7 @@ fn sources_view(s: &State, compact: bool, hover_reveal: bool) -> El {
             ],
         ));
     }
-    page.child(row().child(button("sources-local", "Open local library", false, |s| s.navigate(Page::Local))))
-        .child(label("Spotify Premium: play in Rune. Spotify’s own offline downloads stay in the official app.", 11., 520., MUTED).wrap())
+    page
 }
 
 fn device_picker(s: &State) -> El {

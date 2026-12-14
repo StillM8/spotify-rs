@@ -21,6 +21,8 @@ pub struct ProfilePanel {
     pub card_path: TextEdit,
     pub share_artists: bool,
     pub share_tracks: bool,
+    pub manage_open: bool,
+    pub share_open: bool,
     pub share_counts: bool,
     pub preview: Option<ProfileCard>,
     pub received: Option<ProfileCard>,
@@ -35,6 +37,8 @@ impl Default for ProfilePanel {
             card_path: TextEdit::new(""),
             share_artists: false,
             share_tracks: false,
+            manage_open: false,
+            share_open: false,
             share_counts: false,
             preview: None,
             received: None,
@@ -71,6 +75,7 @@ impl State {
                 );
             }
         }
+        self.explore_server = false;
         self.page = match self.preferences.startup_page {
             StartupPage::Home => Page::Home,
             StartupPage::Local => Page::Local,

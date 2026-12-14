@@ -23,3 +23,9 @@ Start an MP3 or FLAC in Rune, then go Home or lock the phone. Rune keeps the Rus
 The app asks for audio focus on explicit playback, pauses on focus loss or a noisy route change, and does not automatically start after a reboot or force-stop. Playback uses the shared device output, takes a CPU-only wake lock only while playing, and does not request a Wi-Fi lock, a screen lock, or battery-optimization exemptions. Pause suspends the device audio callbacks; the notification offers resume for up to 30 seconds without a CPU wake lock. Stop/end removes it. Rune's Android view cancels display frames when paused; the control worker slows to roughly one check a second far from a known track end when hidden. Decoder and mixer code are optimized in the APK.
 
 Battery savings in percentage points or mAh require physical-device A/B testing; emulator timing and battery statistics do not establish power consumption.
+
+### Phone navigation (0.1.3)
+
+On narrow screens, the leftmost header button toggles Library; search and Profile stay in the header, and Settings is in Profile. Home, Explore, and Catalog sit in the bottom navigation, with Orbit immediately above it during playback. Profile management and the optional share card expand on demand. The desktop Library dock and keyboard shortcuts are unchanged.
+
+Home shows the active profile's on-device track count and private, opt-in listening counts. Explore has an On device tab for imported or saved audio and a My server tab for a bounded sample of tracks returned by the connected OpenSubsonic server. A refresh or an explicit server search is available; browsing does not copy audio to the catalog. Catalog remains a separate metadata index.

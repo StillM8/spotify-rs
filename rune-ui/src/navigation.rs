@@ -13,6 +13,7 @@ use rune::{
 enum Icon {
     Home,
     Library,
+    Explore,
     Catalog,
     Search,
     Profile,
@@ -40,6 +41,12 @@ fn icon(icon: Icon, color: u32) -> El {
             &[[12., 3.5], [16., 14.5]],
         ],
         Icon::Catalog => &[
+            &[[4., 3.], [15., 3.], [15., 15.], [4., 15.], [2.8, 13.8], [2.8, 4.2], [4., 3.]],
+            &[[6., 3.], [6., 15.]],
+            &[[9., 7.], [12.5, 7.]],
+            &[[9., 10.], [12.5, 10.]],
+        ],
+        Icon::Explore => &[
             &[
                 [9., 2.],
                 [5.4, 3.],
@@ -220,6 +227,9 @@ fn link(
     })
 }
 
+pub const PHONE_MAX_WIDTH: f32 = 560.;
+pub const PHONE_TABS_HEIGHT: f32 = 57.;
+
 pub const LIBRARY_DOCK_MIN_WIDTH: f32 = 1040.;
 pub const LIBRARY_DOCK_GAP: f32 = 14.;
 
@@ -256,22 +266,9 @@ pub fn close_library(s: &mut State, tx: &mut rune::Tx, docked: bool) {
     tx.focus("top-library", false);
 }
 
-pub fn bar(s: &State, width: f32, docked: bool) -> El {
+pub fn search_box(s: &State) -> El {
     let l = s.preferences.language;
-    let library_open = if docked {
-        s.preferences.library_sidebar_open
-    } else {
-        s.library_drawer_open
-    };
-    let wide = width >= 900.;
-    let very_small = width < 630.;
-    let brand = row().gap(7.).center_y().child(artwork(28., 1));
-    let brand = if wide {
-        brand.child(label("Rune", 15., 740., PRIMARY))
-    } else {
-        brand
-    };
-    let search = row()
+    row()
         .grow(1.)
         .min_w(86.)
         .h(37.)
@@ -321,7 +318,70 @@ pub fn bar(s: &State, width: f32, docked: bool) -> El {
             .h(31.)
             .min_w(32.)
             .help("Ctrl/⌘ + K"),
-        );
+        )
+}
+
+pub fn phone_bar(s: &State) -> El {
+    let l = s.preferences.language;
+    row().key("top-bar").w_full().h(48.).gap(4.).center_y()
+        .child(destination("top-library", l.tr("Library", "Biblioteca"), Icon::Library,
+            s.library_drawer_open, false, |s, tx| toggle_library(s, tx, false))
+            .size(46., 46.).expanded(s.library_drawer_open))
+        .child(label("Rune", 19., 740., PRIMARY).grow(1.).min_w(0.).truncate_fade())
+        .child(destination("top-search", l.tr("Search", "Buscar"), Icon::Search,
+            s.page == Page::Search, false, |s, tx| {
+                s.navigate(Page::Search);
+                tx.focus("query", true);
+            }).size(46., 46.))
+        .child(link("top-profile", l.tr("Profile", "Perfil"), Icon::Profile, Page::Profile, s, false)
+            .size(46., 46.))
+}
+
+pub fn phone_tabs(s: &State) -> El {
+    let l = s.preferences.language;
+    let here = match s.page {
+        Page::Home | Page::Playlist | Page::Liked | Page::Queue => Some(Page::Home),
+        Page::Explore | Page::Local | Page::Sources | Page::Search => Some(Page::Explore),
+        Page::Catalog => Some(Page::Catalog),
+        _ => None,
+    };
+    let tabs = [
+        ("home", l.tr("Home", "Inicio"), Icon::Home, Page::Home),
+        ("explore", l.tr("Explore", "Explorar"), Icon::Explore, Page::Explore),
+        ("catalog", l.tr("Catalog", "Catálogo"), Icon::Catalog, Page::Catalog),
+    ];
+    let mut bar = row().key("phone-tabs").w_full().h(PHONE_TABS_HEIGHT).shrink_by(0.)
+        .gap(5.).padding(4.).center_y().radius(15.).fill(c(0x141416)).border(1., c(LINE));
+    for (key, title, glyph, page) in tabs {
+        let active = here == Some(page);
+        let fg = if active { ACCENT } else { 0xcac6c4 };
+        bar = bar.child(feedback(
+            col().key(key).role("button").label(title).focusable(true)
+                .grow(1.).min_w(0.).h(47.).gap(3.).center().radius(11.)
+                .fill(if active { c(0x30231e) } else { Color::TRANSPARENT })
+                .hover(c(0x292526)).child(icon(glyph, fg))
+                .child(label(title, 11., if active { 720. } else { 580. }, fg))
+                .on_press(move |s: &mut State| s.navigate(page)),
+        ));
+    }
+    bar
+}
+
+pub fn bar(s: &State, width: f32, docked: bool) -> El {
+    let l = s.preferences.language;
+    let library_open = if docked {
+        s.preferences.library_sidebar_open
+    } else {
+        s.library_drawer_open
+    };
+    let wide = width >= 900.;
+    let very_small = width < 630.;
+    let brand = row().gap(7.).center_y().child(artwork(28., 1));
+    let brand = if wide {
+        brand.child(label("Rune", 15., 740., PRIMARY))
+    } else {
+        brand
+    };
     row()
         .key("top-bar")
         .w_full()
@@ -358,6 +418,7 @@ pub fn bar(s: &State, width: f32, docked: bool) -> El {
             )
             .expanded(library_open),
         )
+        .child(link("explore", l.tr("Explore", "Explorar"), Icon::Explore, Page::Explore, s, wide))
         .child(link(
             "catalog",
             l.tr("Catalog", "Catálogo"),
@@ -366,7 +427,7 @@ pub fn bar(s: &State, width: f32, docked: bool) -> El {
             s,
             wide,
         ))
-        .child(search)
+        .child(search_box(s))
         .child(
             link(
                 "top-profile",
@@ -487,7 +548,7 @@ pub fn drawer(root: El, s: &State, width: f32, height: f32, inset: f32) -> El {
     if !s.library_drawer_open {
         return root;
     }
-    let top = inset + 50.;
+    let top = inset + if width < PHONE_MAX_WIDTH { 53. } else { 50. };
     let available = (width - 2. * inset).max(170.);
     let pane_width = (if s.library_rail_expanded {
         420_f32

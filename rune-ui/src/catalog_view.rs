@@ -12,7 +12,7 @@ use crate::{row_actions as actions, view::local_sleeve};
 use rune::{El, TextEdit, TextStyle, col, el, row, text_input};
 use std::collections::BTreeMap;
 
-pub fn catalog(s: &State, compact: bool) -> El {
+pub fn catalog(s: &State, compact: bool, phone: bool) -> El {
     let d = &s.discovery;
     let name = if d.catalog.name().is_empty() {
         "Untitled catalog"
@@ -23,7 +23,11 @@ pub fn catalog(s: &State, compact: bool) -> El {
         .key("catalog-body")
         .w_full()
         .gap(14.)
-        .child(
+        .child(if phone {
+            col().w_full().gap(5.)
+                .child(display("Catalog", 32.))
+                .child(label("Artists, albums, and track credits. Audio stays at the source.", 13., 530., MUTED).wrap())
+        } else {
             row()
                 .w_full()
                 .center_y()
@@ -55,39 +59,25 @@ pub fn catalog(s: &State, compact: bool) -> El {
                             .max_lines(2),
                         ),
                 )
-                .child(artwork(if compact { 65. } else { 93. }, 1)),
-        )
-        .child(
-            row()
-                .w_full()
-                .center_y()
-                .gap(7.)
-                .child(catalog_tab(
-                    "catalog-recordings",
-                    "Recordings",
-                    Tab::Recordings,
-                    d.tab,
-                ))
-                .child(catalog_tab("catalog-albums", "Albums", Tab::Albums, d.tab))
-                .child(catalog_tab(
-                    "catalog-artists",
-                    "Artists",
-                    Tab::Artists,
-                    d.tab,
-                ))
-                .child(catalog_tab(
-                    "catalog-listening",
-                    "For you",
-                    Tab::Listening,
-                    d.tab,
-                ))
-                .child(catalog_tab(
-                    "catalog-sharing",
-                    "Share list",
-                    Tab::Share,
-                    d.tab,
-                )),
-        );
+                .child(artwork(if compact { 65. } else { 93. }, 1))
+        });
+    let catalog_tabs = [
+        ("catalog-recordings", "Recordings", Tab::Recordings),
+        ("catalog-albums", "Albums", Tab::Albums),
+        ("catalog-artists", "Artists", Tab::Artists),
+        ("catalog-listening", "For you", Tab::Listening),
+        ("catalog-sharing", "Share list", Tab::Share),
+    ];
+    let mut tabs = col().w_full().gap(4.);
+    for group in catalog_tabs.chunks(if phone { 3 } else { 5 }) {
+        let mut line = row().w_full().center_y().gap(5.);
+        for &(key, title, tab) in group {
+            let item = catalog_tab(key, title, tab, d.tab);
+            line = line.child(if phone { item.h(44.) } else { item });
+        }
+        tabs = tabs.child(line);
+    }
+    content = content.child(tabs);
     if !d.notice.is_empty() {
         content = content.child(label(&d.notice, 12., 600., ACCENT).wrap());
     }
@@ -109,7 +99,7 @@ pub fn catalog(s: &State, compact: bool) -> El {
                         .child(
                             field(
                                 "catalog-query",
-                                "Search recordings, people, albums, or recording IDs",
+                                if phone { "Search the catalog" } else { "Search recordings, people, albums, or recording IDs" },
                                 &d.query,
                                 |s| &mut s.discovery.query,
                             )
@@ -121,10 +111,8 @@ pub fn catalog(s: &State, compact: bool) -> El {
                         })),
                 )
                 .child(
-                    row()
+                    (if phone { col().gap(3.) } else { row().center_y().gap(9.) })
                         .w_full()
-                        .center_y()
-                        .gap(9.)
                         .child(kicker(
                             if d.catalog.is_illustrative() {
                                 "ILLUSTRATIVE SAMPLE"
@@ -140,7 +128,7 @@ pub fn catalog(s: &State, compact: bool) -> El {
                                 560.,
                                 MUTED,
                             )
-                            .truncate_fade(),
+                            .wrap(),
                         ),
                 );
             if d.show_catalog_file {
