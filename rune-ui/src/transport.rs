@@ -255,15 +255,18 @@ impl State {
                     true
                 }
                 Action::Stop => {
+                    self.discovery.listens.break_run();
                     self.local_audio.stop();
                     true
                 }
                 Action::Seek(pos) => {
+                    self.discovery.listens.discontinuity();
                     self.local_audio
                         .seek(Duration::from_millis(u64::from(pos.min(info.duration_ms))));
                     true
                 }
                 Action::SeekRelative(offset) => {
+                    self.discovery.listens.discontinuity();
                     self.local_audio.seek_relative(offset);
                     true
                 }
@@ -272,6 +275,7 @@ impl State {
                     let wrap = self.transport.local_repeat != RepeatMode::Off;
                     let local = self.local_audio.snapshot();
                     if !forward && info.position_ms > 3_000 && local.seekable {
+                        self.discovery.listens.discontinuity();
                         self.local_audio.seek(Duration::ZERO);
                         return true;
                     }

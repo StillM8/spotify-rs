@@ -1,0 +1,229 @@
+{
+  "version": 1,
+  "name": "Rune Sample Catalog",
+  "illustrative": true,
+  "entries": [
+    {
+      "id": "demo-glass-tide",
+      "kind": "music",
+      "title": "Glass Tide",
+      "artist": "Low Aster",
+      "album": "Signals After Dark",
+      "edition": "Studio mix",
+      "contributor": "Rune demo fixture",
+      "credits": [
+        {
+          "role": "vocals",
+          "name": "Low Aster"
+        },
+        {
+          "role": "production",
+          "name": "Vale Meridian"
+        }
+      ],
+      "cover": {
+        "palette": 1,
+        "description": "Violet lines curving around a dim circular center."
+      }
+    },
+    {
+      "id": "demo-faint-transmitter",
+      "kind": "music",
+      "title": "Faint Transmitter",
+      "artist": "Low Aster",
+      "album": "Signals After Dark",
+      "edition": "Studio mix",
+      "contributor": "Rune demo fixture",
+      "credits": [
+        {
+          "role": "vocals",
+          "name": "Low Aster"
+        },
+        {
+          "role": "mixing",
+          "name": "Vale Meridian"
+        }
+      ],
+      "cover": {
+        "palette": 3,
+        "description": "A green wave on dark film."
+      }
+    },
+    {
+      "id": "demo-blue-hour-relay",
+      "kind": "music",
+      "title": "Blue Hour Relay",
+      "artist": "Low Aster",
+      "album": "Signals After Dark",
+      "edition": "Studio mix",
+      "contributor": "Rune demo fixture",
+      "credits": [
+        {
+          "role": "composition",
+          "name": "Low Aster"
+        }
+      ],
+      "cover": {
+        "palette": 4,
+        "description": "A cold blue wave crossing in midair."
+      }
+    },
+    {
+      "id": "demo-after-the-pier",
+      "kind": "music",
+      "title": "After the Pier",
+      "artist": "Vale Meridian",
+      "album": "Soundings",
+      "edition": "Original recording",
+      "contributor": "Rune demo fixture",
+      "credits": [
+        {
+          "role": "composition",
+          "name": "Vale Meridian"
+        },
+        {
+          "role": "keys",
+          "name": "Sable Route"
+        }
+      ],
+      "cover": {
+        "palette": 2,
+        "description": "Copper contours suggesting a dock at dusk."
+      }
+    },
+    {
+      "id": "demo-harbor-lights",
+      "kind": "music",
+      "title": "Harbor Lights",
+      "artist": "Vale Meridian",
+      "album": "Soundings",
+      "edition": "Original recording",
+      "contributor": "Rune demo fixture",
+      "credits": [
+        {
+          "role": "vocals",
+          "name": "Vale Meridian"
+        },
+        {
+          "role": "mixing",
+          "name": "Low Aster"
+        }
+      ],
+      "cover": {
+        "palette": 0,
+        "description": "An amber ribbon against burgundy."
+      }
+    },
+    {
+      "id": "demo-a-train-without-windows",
+      "kind": "music",
+      "title": "A Train Without Windows",
+      "artist": "Sable Route",
+      "album": "Movement Study",
+      "edition": "Original recording",
+      "contributor": "Rune demo fixture",
+      "credits": [
+        {
+          "role": "composition",
+          "name": "Sable Route"
+        },
+        {
+          "role": "percussion",
+          "name": "Sable Route"
+        }
+      ],
+      "cover": {
+        "palette": 4,
+        "description": "Indigo bands bending toward a bright horizon."
+      }
+    },
+    {
+      "id": "demo-soft-return",
+      "kind": "music",
+      "title": "Soft Return",
+      "artist": "Sable Route",
+      "album": "Movement Study",
+      "edition": "Alternate take",
+      "contributor": "Rune demo fixture",
+      "credits": [
+        {
+          "role": "keys",
+          "name": "Sable Route"
+        }
+      ],
+      "cover": {
+        "palette": 1,
+        "description": "Two lavender ellipses circling each other in the dark."
+      }
+    },
+    {
+      "id": "demo-the-lightkeeper-note",
+      "kind": "audiobook",
+      "title": "The Lightkeeper’s Note",
+      "artist": "Mira October",
+      "album": "Letters from the Shoal",
+      "edition": "Chapter 1 · example edition",
+      "contributor": "Rune demo fixture",
+      "credits": [
+        {
+          "role": "author",
+          "name": "Mira October"
+        },
+        {
+          "role": "narrator",
+          "name": "Iona Quill"
+        }
+      ],
+      "cover": {
+        "palette": 3,
+        "description": "Sea-green curves over a dark triangular field."
+      }
+    },
+    {
+      "id": "demo-the-last-tide-clock",
+      "kind": "audiobook",
+      "title": "The Last Tide Clock",
+      "artist": "Mira October",
+      "album": "Letters from the Shoal",
+      "edition": "Chapter 2 · example edition",
+      "contributor": "Rune demo fixture",
+      "credits": [
+        {
+          "role": "author",
+          "name": "Mira October"
+        },
+        {
+          "role": "narrator",
+          "name": "Iona Quill"
+        }
+      ],
+      "cover": {
+        "palette": 2,
+        "description": "Fine amber orbits over muted bronze."
+      }
+    },
+    {
+      "id": "demo-field-guide-to-quiet",
+      "kind": "audiobook",
+      "title": "A Field Guide to Quiet",
+      "artist": "Iona Quill",
+      "album": "Field Guides to Elsewhere",
+      "edition": "Unabridged · example edition",
+      "contributor": "Rune demo fixture",
+      "credits": [
+        {
+          "role": "author",
+          "name": "Iona Quill"
+        },
+        {
+          "role": "narrator",
+          "name": "Mira October"
+        }
+      ],
+      "cover": {
+        "palette": 0,
+        "description": "Soft rust and amber lines echo across the book sleeve."
+      }
+    }
+  ]
+}

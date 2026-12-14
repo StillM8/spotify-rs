@@ -1,9 +1,16 @@
 mod backend;
+mod catalog;
+mod catalog_links;
+mod catalog_view;
 mod config;
 mod control_api;
+mod discovery;
 mod library;
+mod listening;
 mod local_audio;
+mod local_cover;
 mod model;
+mod playlist_share;
 mod server;
 mod spotify_link;
 mod state;
@@ -25,6 +32,7 @@ fn main() {
         setup: Some(|s, wake| {
             if !s.demo {
                 s.load_local_library();
+                s.discovery.load_private();
                 s.source.load_settings();
                 let api_wake = wake.clone();
                 if !s.local_only {
@@ -53,6 +61,11 @@ fn main() {
             let mut changed = s.receive() | s.local_audio.poll() | s.poll_source();
             changed |= s.poll_transport();
             changed |= poll_control_requests(s);
+            changed |= s.observe_listening();
+            changed |= s.local_covers.poll();
+            if s.local_covers.pending() {
+                tx.wake_after(Duration::from_millis(35));
+            }
             if let Some(api) = &s.control_api {
                 api.update(s.control_snapshot());
             }
@@ -90,6 +103,33 @@ fn main() {
                 s.seed();
                 s.seed_transport_demo();
                 s.shortcuts_open = true;
+            }),
+            ("catalog", |s| {
+                s.demo = true;
+                s.navigate(state::Page::Catalog);
+            }),
+            ("catalog-albums", |s| {
+                s.demo = true;
+                s.navigate(state::Page::Catalog);
+                s.discovery.tab(discovery::CatalogTab::Albums);
+            }),
+            ("catalog-detail", |s| {
+                s.demo = true;
+                s.navigate(state::Page::Catalog);
+                s.discovery.choose("demo-glass-tide".into());
+            }),
+            ("catalog-listening", |s| {
+                s.demo = true;
+                s.navigate(state::Page::Catalog);
+                s.discovery.tab(discovery::CatalogTab::Listening);
+                s.discovery.seed_insights();
+            }),
+            ("catalog-sharing", |s| {
+                s.demo = true;
+                s.navigate(state::Page::Catalog);
+                s.discovery.tab(discovery::CatalogTab::Share);
+                s.discovery.add_share("demo-glass-tide");
+                s.discovery.add_share("demo-faint-transmitter");
             }),
             ("login", |s| s.demo = true),
             ("home", |s| s.seed()),
@@ -328,6 +368,51 @@ mod navigation_tests {
         assert!(!rt.state.shortcuts_open);
         click(&mut rt, "island-expand");
         assert!(!rt.state.island_open);
+    }
+
+    #[test]
+    fn sample_catalog_works_without_spotify_and_builds_a_share_list() {
+        let env = Env {
+            system_dark: true,
+            scale: 1.0,
+        };
+        let mut s = State::new();
+        s.demo = true;
+        let mut rt = Runtime::new(s, view::render, (1140.0, 760.0), env);
+        rt.frame(0.);
+        click(&mut rt, "login-catalog");
+        assert_eq!(rt.state.page, Page::Catalog);
+        assert!(rt.state.account.is_none());
+        click(&mut rt, "catalog-albums");
+        assert_eq!(rt.state.discovery.tab, discovery::CatalogTab::Albums);
+        click(&mut rt, "catalog-recordings");
+        click(&mut rt, "catalog-record-demo-glass-tide");
+        assert_eq!(
+            rt.state.discovery.selected.as_deref(),
+            Some("demo-glass-tide")
+        );
+        click(&mut rt, "catalog-share-add");
+        click(&mut rt, "catalog-sharing");
+        assert_eq!(
+            rt.state.discovery.playlist.entries()[0].id,
+            "demo-glass-tide"
+        );
+        assert!(rt.find("share-export").is_some());
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("shared.json");
+        rt.state.discovery.playlist_path = rune::TextEdit::new(path.to_str().unwrap());
+        click(&mut rt, "share-export");
+        let exported = crate::playlist_share::PlaylistManifest::read_file(&path).unwrap();
+        assert_eq!(exported.entries()[0].id, "demo-glass-tide");
+        let raw = std::fs::read_to_string(&path).unwrap();
+        assert!(!raw.contains("url"));
+        assert!(!raw.contains(path.to_str().unwrap()));
+        rt.state.discovery.playlist = crate::playlist_share::PlaylistManifest::default();
+        click(&mut rt, "share-import");
+        assert_eq!(
+            rt.state.discovery.playlist.entries()[0].id,
+            "demo-glass-tide"
+        );
     }
 
     #[test]

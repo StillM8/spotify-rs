@@ -62,6 +62,26 @@ receives them; this is not a global system-wide hotkey service.
 Build separate integrations with the [local playback API and Home Assistant example](docs/control-api.md).
 It is off by default and only listens on loopback when explicitly enabled with a private token file.
 
+## Metadata catalog and sharing
+
+**Catalog** works without a Spotify account. Browse the [illustrated starter catalog](catalog/)
+by recording, album, or artist, including audiobook records and credited contributors. The bundled
+records are fictional; compatible metadata-only JSON files can be loaded from **Catalog file**.
+The catalog does not contain or distribute music, audiobook media, or stream URLs.
+
+If a recording is already on your device, play that MP3 or FLAC, then choose the record and **Link current file**.
+The association is private and manual; an unambiguous title-and-artist match is only a suggestion.
+**Find on my server** searches your separately configured OpenSubsonic provider. Rune never
+assumes a match grants playback rights. On-device `cover.jpg`, `cover.jpeg`, `cover.png`,
+`folder.jpg`, or `folder.png` beside a chosen file can be shown as artwork. Illustrated
+sleeves are the fallback, not official release artwork.
+
+**For you** can [count local listens and recommend records](docs/listening-insights.md) after
+you opt in. It keeps data on this device and does not log Spotify listening. **Share list** saves
+a [playlist file](docs/playlist-sharing.md) with catalog references, not links to private files.
+Friends can exchange those files in existing groups. A group label is not a permission system;
+there are no hosted group accounts, uploads, or synchronized lists.
+
 ## Preview and developer checks
 
 ```sh
@@ -70,7 +90,8 @@ cargo run --locked -- --scene home --prefer reduce-motion --snap home.png
 ```
 
 Snapshot scenes: `login`, `home`, `playlist`, `search`, `liked`, `queue`, `local`, `sources`,
-`orbit`, `orbit-mini`, and `shortcuts`.
+`orbit`, `orbit-mini`, `shortcuts`, `catalog`, `catalog-albums`, `catalog-detail`,
+`catalog-listening`, and `catalog-sharing`.
 The abstract playlist sleeves are drawn locally and are not official Spotify artwork.
 Page transitions, cover entrances, and press/hover feedback use Rune's system Reduce Motion preference.
 Headless rendering needs a compatible GPU adapter; Linux software Vulkan also works.

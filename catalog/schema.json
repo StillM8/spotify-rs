@@ -1,0 +1,75 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Rune metadata catalog v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["version", "name", "entries"],
+  "properties": {
+    "version": { "const": 1 },
+    "name": { "$ref": "#/$defs/short_text" },
+    "illustrative": { "type": "boolean", "default": false },
+    "entries": {
+      "type": "array",
+      "maxItems": 4096,
+      "items": { "$ref": "#/$defs/recording" }
+    }
+  },
+  "$defs": {
+    "short_text": { "type": "string", "minLength": 1, "maxLength": 100, "pattern": "\\S" },
+    "medium_text": { "type": "string", "minLength": 1, "maxLength": 160, "pattern": "\\S" },
+    "long_text": { "type": "string", "minLength": 1, "maxLength": 200, "pattern": "\\S" },
+    "id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 96,
+      "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$"
+    },
+    "credit": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["role", "name"],
+      "properties": {
+        "role": { "type": "string", "minLength": 1, "maxLength": 48, "pattern": "\\S" },
+        "name": { "$ref": "#/$defs/medium_text" }
+      }
+    },
+    "cover": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["palette", "description"],
+      "properties": {
+        "palette": { "type": "integer", "minimum": 0, "maximum": 4 },
+        "description": { "$ref": "#/$defs/long_text" }
+      }
+    },
+    "recording": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "title", "artist", "album", "kind", "contributor"],
+      "properties": {
+        "id": { "$ref": "#/$defs/id" },
+        "title": { "$ref": "#/$defs/long_text" },
+        "artist": { "$ref": "#/$defs/medium_text" },
+        "album": { "$ref": "#/$defs/long_text" },
+        "edition": { "anyOf": [{ "$ref": "#/$defs/medium_text" }, { "type": "null" }] },
+        "kind": { "enum": ["music", "audiobook"] },
+        "contributor": { "$ref": "#/$defs/short_text" },
+        "credits": {
+          "type": "array",
+          "maxItems": 24,
+          "items": { "$ref": "#/$defs/credit" },
+          "default": []
+        },
+        "cover": { "anyOf": [{ "$ref": "#/$defs/cover" }, { "type": "null" }] },
+        "mbid": {
+          "type": ["string", "null"],
+          "pattern": "^[a-fA-F0-9]{8}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{12}$"
+        },
+        "isrc": {
+          "type": ["string", "null"],
+          "pattern": "^[a-zA-Z]{2}[a-zA-Z0-9]{3}[0-9]{7}$"
+        }
+      }
+    }
+  }
+}

@@ -7,27 +7,27 @@ use rune::{
     Transition, col, el, row, text, text_input,
 };
 
-const BG: u32 = 0x151310;
-const SIDE: u32 = 0x1c1916;
-const CARD: u32 = 0x27221e;
+pub(crate) const BG: u32 = 0x151310;
+pub(crate) const SIDE: u32 = 0x1c1916;
+pub(crate) const CARD: u32 = 0x27221e;
 const ROW: u32 = 0x1b1815;
-const HOVER: u32 = 0x352c25;
+pub(crate) const HOVER: u32 = 0x352c25;
 const HERO: u32 = 0x362820;
-const PRIMARY: u32 = 0xf8eee3;
-const MUTED: u32 = 0xbaaea1;
-const ACCENT: u32 = 0xffc597;
+pub(crate) const PRIMARY: u32 = 0xf8eee3;
+pub(crate) const MUTED: u32 = 0xbaaea1;
+pub(crate) const ACCENT: u32 = 0xffc597;
 const ON_ACCENT: u32 = 0x28160e;
 const ERROR: u32 = 0xffc0b8;
 
-fn c(value: u32) -> Color {
+pub(crate) fn c(value: u32) -> Color {
     Color::srgb(value)
 }
-fn label(s: impl Into<String>, size: f32, weight: f32, color: u32) -> El {
+pub(crate) fn label(s: impl Into<String>, size: f32, weight: f32, color: u32) -> El {
     text(s.into())
         .font(TextStyle::new(size, weight))
         .color(c(color))
 }
-const LINE: u32 = 0x3c332c;
+pub(crate) const LINE: u32 = 0x3c332c;
 const PALETTES: [(u32, u32, u32); 5] = [
     (0x532436, 0xd45e57, 0xffc082),
     (0x28232e, 0x565069, 0xd9c1ed),
@@ -36,14 +36,14 @@ const PALETTES: [(u32, u32, u32); 5] = [
     (0x313652, 0x6c7daa, 0xd6dff6),
 ];
 
-fn ink(name: &str) -> usize {
+pub(crate) fn ink(name: &str) -> usize {
     let hash = name.bytes().fold(0x811c9dc5_u32, |v, b| {
         (v ^ u32::from(b)).wrapping_mul(0x01000193)
     });
     ((hash ^ (hash >> 16)) as usize) % PALETTES.len()
 }
 
-fn display(title: impl Into<String>, size: f32) -> El {
+pub(crate) fn display(title: impl Into<String>, size: f32) -> El {
     text(title.into())
         .font(
             TextStyle::new(size, 620.)
@@ -54,7 +54,7 @@ fn display(title: impl Into<String>, size: f32) -> El {
         .color(c(PRIMARY))
 }
 
-fn kicker(title: &str, color: u32) -> El {
+pub(crate) fn kicker(title: &str, color: u32) -> El {
     text(title.to_owned())
         .font(TextStyle::new(10., 740.).tracking(1.2))
         .color(c(color))
@@ -74,7 +74,7 @@ fn reveal(el: El, offset: f32, seconds: f32) -> El {
         .enter_in_instant()
 }
 
-fn feedback(el: El) -> El {
+pub(crate) fn feedback(el: El) -> El {
     el.hover_motion(Spring::new(0.25, 0.10), Spring::new(0.23, 0.0))
         .press_motion(timed(0.055), Spring::new(0.30, 0.22))
         .press_scale(0.965)
@@ -91,7 +91,7 @@ fn sleeve_enter(el: El, delay: f32) -> El {
         .enter_in_instant()
 }
 
-fn badge(title: &str, color: u32) -> El {
+pub(crate) fn badge(title: &str, color: u32) -> El {
     el().h(23.)
         .px(9.)
         .radius(12.)
@@ -102,7 +102,7 @@ fn badge(title: &str, color: u32) -> El {
 }
 
 // Distinct, deterministic record sleeves. These are illustrations, not Spotify covers.
-fn artwork(size: f32, palette: usize) -> El {
+pub(crate) fn artwork(size: f32, palette: usize) -> El {
     use std::f32::consts::TAU;
     let palette = palette % PALETTES.len();
     let (ground, wash, accent) = PALETTES[palette];
@@ -187,7 +187,18 @@ fn artwork(size: f32, palette: usize) -> El {
         .shape(art)
 }
 
-fn button(
+pub(crate) fn local_sleeve(s: &State, path: &std::path::Path, size: f32, palette: usize) -> El {
+    if let Some(pixels) = s.local_covers.get(path) {
+        el().size(size, size)
+            .radius((size * 0.055).clamp(4., 12.))
+            .fill(c(CARD))
+            .pixels_fit(pixels, rune::SurfaceFit::Fill)
+    } else {
+        artwork(size, palette)
+    }
+}
+
+pub(crate) fn button(
     key: impl Into<String>,
     title: impl Into<String>,
     emphasized: bool,
@@ -265,6 +276,11 @@ fn nav_icon(page: Page, active: bool) -> El {
             [2., 15.],
             [2., 6.],
         ]],
+        Page::Catalog => &[
+            &[[3., 4.], [15., 4.], [15., 14.], [3., 14.], [3., 4.]],
+            &[[6., 8.], [12., 8.]],
+            &[[6., 11.], [11., 11.]],
+        ],
         Page::Sources => &[
             &[[3., 3.], [15., 3.], [15., 7.], [3., 7.], [3., 3.]],
             &[[3., 11.], [15., 11.], [15., 15.], [3., 15.], [3., 11.]],
@@ -334,7 +350,7 @@ pub fn render(s: &State, cx: &mut Cx<State>) -> El {
     let content_width = width - sidebar_width - if compact { 32. } else { 48. };
     let reduce_glass = cx.system_reduced_transparency();
     let info = s.transport_info();
-    let offline_page = matches!(s.page, Page::Local | Page::Sources);
+    let offline_page = matches!(s.page, Page::Local | Page::Sources | Page::Catalog);
     if s.account.is_none() && !offline_page {
         return overlays(
             s,
@@ -486,6 +502,9 @@ fn login(s: &State, width: f32, height: f32) -> El {
                 }))
                 .child(button("login-sources", "Music server", false, |s| {
                     s.navigate(Page::Sources)
+                }))
+                .child(button("login-catalog", "Catalog", false, |s| {
+                    s.navigate(Page::Catalog)
                 })),
         );
     if let Some(url) = &s.login_url {
@@ -652,6 +671,12 @@ fn sidebar(s: &State, compact: bool) -> El {
                 Page::Sources,
                 s.page == Page::Sources,
             ))
+            .child(nav(
+                "catalog",
+                "Catalog",
+                Page::Catalog,
+                s.page == Page::Catalog,
+            ))
             .child(keys_trigger("sidebar-keys"));
     }
     base = base
@@ -680,6 +705,12 @@ fn sidebar(s: &State, compact: bool) -> El {
             "Music sources",
             Page::Sources,
             s.page == Page::Sources,
+        ))
+        .child(nav(
+            "catalog",
+            "Catalog",
+            Page::Catalog,
+            s.page == Page::Catalog,
         ))
         .child(el().h(8.))
         .child(
@@ -737,6 +768,7 @@ fn content(s: &State, compact: bool, width: f32, height: f32) -> El {
         Page::Playlist => section.child(playlist(s, compact)),
         Page::Local => section.child(local_view(s)),
         Page::Sources => section.child(sources_view(s, compact)),
+        Page::Catalog => section.child(crate::catalog_view::catalog(s, compact)),
         Page::Liked => {
             let section = section.child(hero(
                 "COLLECTION",
@@ -1231,7 +1263,17 @@ fn orbit_island(s: &State, info: &TransportInfo, width: f32, height: f32, solid:
     let expanded = s.island_open;
     let playback_label = if info.playing { "Pause" } else { "Play" };
     let palette = ink(&info.title);
-    let art = artwork(if expanded { 52. } else { 40. }, palette).key("orbit-sleeve");
+    let art_size = if expanded { 52. } else { 40. };
+    let art = (if info.source == "local" && s.server_track_label.is_none() {
+        if let Some(path) = s.local_audio.snapshot().path.as_deref() {
+            local_sleeve(s, path, art_size, palette)
+        } else {
+            artwork(art_size, palette)
+        }
+    } else {
+        artwork(art_size, palette)
+    })
+    .key("orbit-sleeve");
     let name = if info.title.is_empty() {
         "Nothing playing".to_owned()
     } else {
@@ -1839,7 +1881,9 @@ fn local_view(s: &State) -> El {
                         .w_full()
                         .gap(12.)
                         .center_y()
-                        .child(artwork(74., ink(&name)))
+                        .child(audio.path.as_deref().filter(|_| s.server_track_label.is_none())
+                            .map(|path| local_sleeve(s, path, 74., ink(&name)))
+                            .unwrap_or_else(|| artwork(74., ink(&name))))
                         .child(
                         col()
                             .grow(1.)

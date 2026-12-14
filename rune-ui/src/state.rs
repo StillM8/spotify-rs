@@ -13,6 +13,7 @@ pub enum Page {
     Queue,
     Local,
     Sources,
+    Catalog,
 }
 
 pub struct State {
@@ -24,6 +25,7 @@ pub struct State {
     pub shortcuts_open: bool,
     pub control_api: Option<crate::control_api::ControlApi>,
     pub server_track_label: Option<(String, String)>,
+    pub discovery: crate::discovery::Discovery,
     pub page: Page,
     pub account: Option<String>,
     pub logging_in: bool,
@@ -55,6 +57,7 @@ pub struct State {
     pub repeat: RepeatMode,
     pub last_uri: Option<String>,
     pub local_audio: crate::local_audio::LocalAudio,
+    pub local_covers: crate::local_cover::LocalCovers,
     pub local_path: TextEdit,
     pub library: crate::library::LocalLibrary,
     pub library_status: String,
@@ -74,6 +77,7 @@ impl State {
             shortcuts_open: false,
             control_api: None,
             server_track_label: None,
+            discovery: Default::default(),
             page: Page::Home,
             account: None,
             logging_in: false,
@@ -109,6 +113,7 @@ impl State {
             repeat: RepeatMode::Off,
             last_uri: None,
             local_audio: crate::local_audio::LocalAudio::default(),
+            local_covers: Default::default(),
             local_path: TextEdit::new(""),
             library: crate::library::LocalLibrary::transient(),
             library_status: String::new(),
@@ -210,7 +215,7 @@ impl State {
             }
             Ok(Reply::Audio(file, false, track)) => {
                 let path = file.path().to_owned();
-                self.play_local(path);
+                self.play_local_inner(path, false);
                 self.server_audio = Some(file);
                 self.server_track_label = Some((track.title, track.artist));
                 self.source.status = "Buffered. Playback controls are in Local audio.".into();
@@ -236,10 +241,18 @@ impl State {
     }
 
     pub fn play_local(&mut self, path: std::path::PathBuf) {
+        self.play_local_inner(path, true);
+    }
+
+    fn play_local_inner(&mut self, path: std::path::PathBuf, look_for_cover: bool) {
+        if look_for_cover {
+            self.local_covers.request(&path);
+        }
         if self.premium && self.playback.as_ref().is_some_and(|v| v.is_playing) {
             self.send(Cmd::Pause);
         }
         self.transport.use_local();
+        self.discovery.listens.break_run();
         self.server_track_label = None;
         self.local_audio.open(path);
     }
@@ -444,11 +457,13 @@ impl State {
                 Ev::LoggedOut => {
                     let backend = self.backend.take();
                     let local_audio = std::mem::take(&mut self.local_audio);
+                    let local_covers = std::mem::take(&mut self.local_covers);
                     let source = std::mem::take(&mut self.source);
                     let server_audio = self.server_audio.take();
                     let server_track_label = self.server_track_label.take();
                     let control_api = self.control_api.take();
                     let transport = std::mem::take(&mut self.transport);
+                    let discovery = std::mem::take(&mut self.discovery);
                     let library = std::mem::replace(
                         &mut self.library,
                         crate::library::LocalLibrary::transient(),
@@ -458,11 +473,13 @@ impl State {
                     *self = Self::new();
                     self.backend = backend;
                     self.local_audio = local_audio;
+                    self.local_covers = local_covers;
                     self.source = source;
                     self.server_audio = server_audio;
                     self.server_track_label = server_track_label;
                     self.control_api = control_api;
                     self.transport = transport;
+                    self.discovery = discovery;
                     self.library = library;
                     self.library_status = library_status;
                     self.local_path = local_path;
