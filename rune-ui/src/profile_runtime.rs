@@ -83,7 +83,7 @@ impl State {
         };
     }
 
-    fn profile_root(&self) -> Option<PathBuf> {
+    pub(crate) fn profile_root(&self) -> Option<PathBuf> {
         self.profile_persistence
             .then(|| self.profiles.active().root())
             .flatten()
@@ -96,9 +96,11 @@ impl State {
     }
 
     fn load_selected_profile(&mut self) {
+        self.spotify_shelf = crate::spotify_shelf::Shelf::initial();
         self.open_music_import = None;
         self.open_music_status.clear();
         if let Some(root) = self.profile_root() {
+            self.spotify_shelf.restore_client(&root);
             let legacy = self.profiles.active().id == "default";
             let scoped = self.spotify_root();
             let config = AppConfig::load_for(scoped.as_deref());

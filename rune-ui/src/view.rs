@@ -259,7 +259,7 @@ pub fn render(s: &State, cx: &mut Cx<State>) -> El {
     let show_player = (!phone || !keyboard_visible) && info.source != "idle";
     let offline_page = matches!(
         s.page,
-        Page::Explore | Page::Search | Page::Local | Page::Sources | Page::Catalog | Page::Profile | Page::Settings
+        Page::Explore | Page::SpotifyLibrary | Page::Search | Page::Local | Page::Sources | Page::Catalog | Page::Profile | Page::Settings
     ) || (phone && s.page == Page::Home);
     let mut main = col()
         .key("main-column")
@@ -544,6 +544,7 @@ fn content(s: &State, compact: bool, phone: bool, width: f32, height: f32, hover
         Page::Home => section.child(home(s, compact, width, height)),
         Page::Explore => section.child(crate::explore_view::render(s, hover_reveal)),
         Page::SpotifyConnect => section.child(login(s, width, height)),
+        Page::SpotifyLibrary => section.child(crate::spotify_shelf_view::render(s)),
         Page::Search => {
             let section = if phone {
                 section.child(crate::navigation::search_box(s).grow(0.).w_full())

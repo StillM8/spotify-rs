@@ -1001,7 +1001,7 @@ fn bind_callback(redirect_uri: &str) -> Result<(TcpListener, String)> {
     Ok((listener, path))
 }
 
-async fn listen_for_callback(
+pub(crate) async fn listen_for_callback(
     listener: TcpListener,
     callback_path: String,
     expected_state: &str,

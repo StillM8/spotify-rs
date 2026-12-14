@@ -32,6 +32,8 @@ mod search_view;
 mod server;
 mod settings_view;
 mod spotify_link;
+mod spotify_shelf;
+mod spotify_shelf_view;
 mod state;
 mod transport;
 mod view;
@@ -75,7 +77,7 @@ pub fn start() {
             }
         }),
         poll: Some(|s, now, tx: &mut Tx| {
-            let mut changed = s.receive() | s.local_audio.poll() | s.poll_source() | s.poll_open_music();
+            let mut changed = s.receive() | s.local_audio.poll() | s.poll_source() | s.poll_open_music() | s.spotify_shelf.poll();
             if s.open_music_import.is_some() {
                 tx.wake_after(Duration::from_millis(100));
             }
@@ -873,6 +875,25 @@ mod navigation_tests {
         let (_, player_y) = rt.find("island-toggle").unwrap();
         let (_, tabs_y) = rt.find("explore").unwrap();
         assert!(player_y + 42. < tabs_y);
+    }
+
+    #[test]
+    fn phone_spotify_library_has_a_dedicated_sign_in_not_a_catalog_mix() {
+        let mut s = State::new();
+        s.local_only = true;
+        let mut rt = Runtime::new(s, view::render, (390., 844.), Env::new(true, 1.0));
+        rt.frame(0.);
+        click(&mut rt, "home-spotify-library");
+        assert_eq!(rt.state.page, Page::SpotifyLibrary);
+        assert!(rt.find("spotify-shelf-client").is_some());
+        assert!(rt.find("spotify-shelf-signin").is_some());
+        assert!(rt.find("catalog-body").is_none());
+        rt.state.spotify_shelf.client_id = rune::TextEdit::new("");
+        click(&mut rt, "spotify-shelf-signin");
+        assert!(rt.state.spotify_shelf.message.contains("Client ID"));
+        click(&mut rt, "catalog");
+        assert!(rt.find("spotify-shelf").is_none());
+        assert!(rt.find("catalog-body").is_some());
     }
 
     #[test]

@@ -142,7 +142,17 @@ pub fn stats(s: &State) -> El {
             ),
         );
     }
-    root
+    root.child(
+        row().child(
+            button(
+                "home-spotify-library",
+                t("Spotify Library", "Biblioteca de Spotify"),
+                false,
+                |s| s.navigate(Page::SpotifyLibrary),
+            )
+            .h(44.),
+        ),
+    )
 }
 
 pub fn render(s: &State, hover_reveal: bool) -> El {

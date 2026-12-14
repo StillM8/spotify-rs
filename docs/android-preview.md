@@ -41,3 +41,28 @@ then appear alongside local files, not in the metadata catalog. See
 The Android build verifies the pinned downloads; set `RUNE_PACK_OPEN_MUSIC=0`
 when building intentionally without media. Spotify Premium offline downloads
 are not transferable files and do not appear in Rune.
+
+### Read-only Spotify library (0.1.5 personal preview)
+
+Open **Home → Spotify Library** (also under Profile). Rune uses Spotify's official
+Authorization Code with PKCE and opens the Spotify Accounts page in a browser.
+Use a Spotify Developer Dashboard app you control, register
+`http://127.0.0.1:5588/spotify-library`, and enter its public Client ID.
+Personal apps are subject to Spotify's Premium and allowlist rules. A public
+integration needs the Spotify access and approval appropriate to the project.
+See [Spotify access tiers](https://developer.spotify.com/business/documentation/web-api/concepts/access-tiers)
+and [redirect rules](https://developer.spotify.com/personal/documentation/web-api/concepts/redirect_uri).
+
+- The shelf reads up to 20 playlists, 20 saved albums, and 20 saved tracks returned by
+  Spotify. Sections unavailable for the account show a status instead of invented data.
+  Individual items open Spotify; there is no in-app Spotify audio or local-cache access.
+- Only the public Client ID is remembered per device profile. OAuth tokens are used
+  for the requests and not saved. Visible results stay in memory for this session and
+  are discarded on Disconnect, profile change, or exit. Rune does not upload account
+  data to a Rune service or include it in Explore, Catalog, listening insights, shares,
+  or the Playlist Bridge. No email, subscription details, write scopes, or playback
+  privileges are requested. Use Spotify's account Apps page to revoke the underlying
+  permission granted to your Spotify developer app.
+- Spotify's white icon is sourced from its
+  [official design assets](https://developer.spotify.com/documentation/design)
+  and used only for Spotify attribution. No endorsement is implied.

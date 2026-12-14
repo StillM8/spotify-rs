@@ -9,6 +9,7 @@ pub enum Page {
     Home,
     Explore,
     SpotifyConnect,
+    SpotifyLibrary,
     Search,
     Playlist,
     Liked,
@@ -34,6 +35,7 @@ pub struct State {
     pub preferences_status: String,
     pub applied_bitrate: Option<SpotifyQuality>,
     pub applied_shuffle: Option<bool>,
+    pub spotify_shelf: crate::spotify_shelf::Shelf,
     pub spotify_search_query: Option<String>,
     pub spotify_artist_uri: Option<String>,
     provider_search: Option<(String, String)>,
@@ -111,6 +113,7 @@ impl State {
             preferences_status: String::new(),
             applied_bitrate: None,
             applied_shuffle: None,
+            spotify_shelf: crate::spotify_shelf::Shelf::initial(),
             spotify_search_query: None,
             spotify_artist_uri: None,
             provider_search: None,
@@ -388,6 +391,9 @@ impl State {
     }
 
     pub fn navigate(&mut self, page: Page) {
+        if self.page == Page::SpotifyLibrary && page != Page::SpotifyLibrary && self.spotify_shelf.pending() {
+            self.spotify_shelf.cancel();
+        }
         self.row_menu = None;
         self.library_drawer_open = false;
         self.scrub = None;

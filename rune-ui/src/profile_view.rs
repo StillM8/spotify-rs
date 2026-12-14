@@ -148,7 +148,8 @@ pub fn render(s: &State, compact: bool, phone: bool) -> El {
         .child(if phone { rune::el() } else {
             label(t("Choose the intended account on Spotify’s website. Rune never asks for your Spotify password.", "Elige la cuenta en el sitio de Spotify. Rune nunca solicita tu contraseña de Spotify."), 11., 540., MUTED).wrap()
         });
-    root = root.child(spotify);
+    root = root.child(spotify.child(row().child(button("profile-spotify-library",
+        t("Spotify Library", "Biblioteca de Spotify"), false, |s| s.navigate(Page::SpotifyLibrary)).h(44.))));
 
     if phone {
         root = root.child(row().child(button("profile-card-toggle", t("Public profile card", "Tarjeta de perfil"),
