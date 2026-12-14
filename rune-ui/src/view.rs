@@ -1,18 +1,19 @@
 use crate::backend::Cmd;
 use crate::model::{PlaylistView, TrackView};
+use crate::motion;
 use crate::row_actions as actions;
 use crate::state::{Page, State};
 use crate::transport::{Action as Playback, TransportInfo};
 use rune::{
-    Anim, Color, Curve, Cx, Easing, El, Family, LineCap, ScrollSpec, Shape, Spring, TextStyle,
+    Anim, Color, Cx, El, Family, LineCap, ScrollSpec, Shape, TextStyle,
     Transition, col, el, row, text, text_input,
 };
 
-pub(crate) const BG: u32 = 0x151310;
-pub(crate) const SIDE: u32 = 0x1c1916;
-pub(crate) const CARD: u32 = 0x27221e;
-const ROW: u32 = 0x1b1815;
-pub(crate) const HOVER: u32 = 0x352c25;
+pub(crate) const BG: u32 = 0x09090b;
+pub(crate) const SIDE: u32 = 0x0f0f12;
+pub(crate) const CARD: u32 = 0x18181b;
+const ROW: u32 = 0x151517;
+pub(crate) const HOVER: u32 = 0x27272b;
 pub(crate) const PRIMARY: u32 = 0xf8eee3;
 pub(crate) const MUTED: u32 = 0xbaaea1;
 pub(crate) const ACCENT: u32 = 0xffc597;
@@ -27,7 +28,7 @@ pub(crate) fn label(s: impl Into<String>, size: f32, weight: f32, color: u32) ->
         .font(TextStyle::new(size, weight))
         .color(c(color))
 }
-pub(crate) const LINE: u32 = 0x3c332c;
+pub(crate) const LINE: u32 = 0x313135;
 const PALETTES: [(u32, u32, u32); 5] = [
     (0x532436, 0xd45e57, 0xffc082),
     (0x28232e, 0x565069, 0xd9c1ed),
@@ -64,29 +65,18 @@ fn mix_rgb(a: u32, b: u32) -> u32 {
     ((a & 0xfefefe) >> 1) + ((b & 0xfefefe) >> 1)
 }
 
-fn timed(seconds: f32) -> Curve {
-    Curve::tween(seconds, Easing::EASE_OUT)
-}
-
 pub(crate) fn reveal(el: El, offset: f32, seconds: f32) -> El {
-    el.transition(Transition::offset(0., offset).combined(Transition::opacity()))
-        .transition_motion(timed(seconds), timed(0.11))
-        .enter_in_instant()
+    motion::reveal(el, 0., offset, seconds)
 }
 
 pub(crate) fn feedback(el: El) -> El {
-    el.hover_motion(Spring::new(0.25, 0.10), Spring::new(0.23, 0.0))
-        .press_motion(timed(0.055), Spring::new(0.30, 0.22))
-        .press_scale(0.965)
-        .press_offset(0., 0.8)
-        .press_brightness(0.92)
-        .focus_ring(2., 2., c(ACCENT))
+    motion::feedback(el).focus_ring(2., 2., c(ACCENT))
 }
 
 // Presence owns the paint transform: neither the cover nor its neighbours reflow.
 fn sleeve_enter(el: El, delay: f32) -> El {
     el.transition(Transition::offset(0., 9.).combined(Transition::scale(0.965)))
-        .transition_motion(Spring::new(0.34, 0.08), Anim::INSTANT)
+        .transition_motion(motion::SOFT, Anim::INSTANT)
         .enter_delay(delay)
         .enter_in_instant()
 }
@@ -240,6 +230,13 @@ pub fn render(s: &State, cx: &mut Cx<State>) -> El {
         cx.reduced_motion(true);
     }
     let (width, height) = cx.window_size();
+    #[cfg(target_os = "android")]
+    let [top, right, bottom, left] = cx.safe_area();
+    #[cfg(not(target_os = "android"))]
+    let [top, right, bottom, left] = [0.; 4];
+    #[cfg(target_os = "android")]
+    let bottom = bottom.max(cx.keyboard_inset());
+    let (width, height) = ((width - left - right).max(1.), (height - top - bottom).max(1.));
     use crate::navigation as nav;
     let docked = width >= nav::LIBRARY_DOCK_MIN_WIDTH;
     let show_sidebar = docked && s.preferences.library_sidebar_open;
@@ -290,7 +287,7 @@ pub fn render(s: &State, cx: &mut Cx<State>) -> El {
                         8.,
                         0.23,
                     )
-                    .transition_motion(timed(0.23), Anim::INSTANT),
+                    .transition_motion(motion::fade(0.23), Anim::INSTANT),
                 ),
         );
     }
@@ -321,9 +318,33 @@ pub fn render(s: &State, cx: &mut Cx<State>) -> El {
     if info.source != "idle" {
         page = page.pb(if compact { 96. } else { 102. });
     }
-    overlays(s, &info, page, width, height, inset, reduce_glass, docked)
+    let page = overlays(s, &info, page, width, height, inset, reduce_glass, docked);
+    #[cfg(target_os = "android")]
+    return col().w_full().h_full().pt(top).pr(right).pb(bottom).pl(left).fill(c(BG)).child(page);
+    #[cfg(not(target_os = "android"))]
+    page
 }
 
+#[cfg(target_os = "android")]
+fn login(_: &State, width: f32, _: f32) -> El {
+    col().w_full().gap(16.).scroll(ScrollSpec::default()).child(
+        col().w((width - 8.).clamp(220., 420.)).padding(20.).gap(14.).radius(20.)
+            .fill(c(SIDE)).border(1., c(LINE))
+            .child(logo()).child(display("Make it a listening room.", 32.).max_lines(3))
+            .child(label("Play MP3 and FLAC from your phone or bring your own music server.", 14., 500., MUTED).wrap())
+            .child(button("login-web", "Local audio", true, |s| s.navigate(Page::Local)).h(48.))
+            .child(button("login-sources", "Music server", false, |s| s.navigate(Page::Sources)).h(48.))
+            .child(button("login-catalog", "Catalog", false, |s| s.navigate(Page::Catalog)).h(48.))
+            .child(button("guest", "Open Spotify", false, |_| {}).h(48.).on_press(|s: &mut State, tx: &mut rune::Tx| {
+                let opened = tx.open_url_then("https://open.spotify.com/", |s: &mut State, result, _| {
+                    if result.is_err() { s.status = "Couldn’t open Spotify.".into(); }
+                });
+                if opened.is_err() { s.status = "Couldn’t open Spotify.".into(); }
+            }))
+    )
+}
+
+#[cfg(not(target_os = "android"))]
 fn login(s: &State, width: f32, height: f32) -> El {
     let mut panel = col()
         .w(if width < 820. { 390. } else { 420. })
@@ -758,6 +779,7 @@ fn card(i: usize, p: &PlaylistView, size: f32) -> El {
             .child(
                 artwork(size, ink(&p.name))
                     .group_scale(1.035)
+                    .group_motion(motion::LEAD, motion::SETTLE)
                     .group_border(c(ACCENT).alpha(0.67)),
             )
             .child(label(p.name.clone(), 14., 680., PRIMARY).truncate_fade())
@@ -896,7 +918,7 @@ fn track_list(s: &State, tracks: &[TrackView], compact: bool, hover_reveal: bool
             .radius(10.)
             .fill(c(if i % 2 == 0 { ROW } else { BG }))
             .hover(c(HOVER))
-            .hover_motion(timed(0.14), timed(0.15))
+            .hover_motion(motion::fade(0.14), motion::fade(0.15))
             .child(label(format!("{:02}", i + 1), 11., 520., MUTED).w(20.))
             .child(actions::sleeve(
                 artwork(44., ink(&t.album)),
@@ -1174,10 +1196,11 @@ fn orbit_island(s: &State, info: &TransportInfo, width: f32, height: f32, solid:
     let mut panel = col()
         .key("orbit-player")
         .size(width, height)
-        .frame_motion(Spring::new(0.33, 0.09))
-        .motion(Spring::new(0.33, 0.08))
+        .lead(motion::LEAD, motion::TRAIL)
+        .motion(motion::SOFT)
+        .opacity_motion(motion::fade(0.22))
         .transition(Transition::offset(0., 10.).combined(Transition::scale(0.975)))
-        .transition_motion(timed(0.23), timed(0.14))
+        .transition_motion(motion::fade(0.23), motion::fade(0.14))
         .px(if expanded { 16. } else { 11. })
         .py(if expanded { 12. } else { 10. })
         .gap(8.);
@@ -1187,7 +1210,7 @@ fn orbit_island(s: &State, info: &TransportInfo, width: f32, height: f32, solid:
             .w_full()
             .center_y()
             .gap(9.)
-            .frame_motion(Spring::new(0.28, 0.))
+            .frame_motion(motion::LEAD)
             .child(title_control)
             .child(transport),
     );
@@ -1255,7 +1278,7 @@ fn orbit_island(s: &State, info: &TransportInfo, width: f32, height: f32, solid:
             .w_full()
             .center_y()
             .gap(7.)
-            .child(label(duration(info.position_ms), 10., 640., MUTED).w(30.))
+            .child(label(duration(info.position_ms), 10., 640., MUTED).font_features([(*b"tnum", 1)]).w(38.))
             .child(
                 slider(
                     s,
@@ -1271,7 +1294,7 @@ fn orbit_island(s: &State, info: &TransportInfo, width: f32, height: f32, solid:
                 .grow(1.)
                 .min_w(0.),
             )
-            .child(label(duration(info.duration_ms), 10., 640., MUTED).w(30.));
+            .child(label(duration(info.duration_ms), 10., 640., MUTED).font_features([(*b"tnum", 1)]).w(38.));
         let mut details = col()
             .key("orbit-details")
             .w_full()
@@ -1311,7 +1334,7 @@ fn orbit_island(s: &State, info: &TransportInfo, width: f32, height: f32, solid:
         panel = panel.child(
             details
                 .transition(Transition::offset(0., 6.).combined(Transition::opacity()))
-                .transition_motion(timed(0.19), Anim::INSTANT)
+                .transition_motion(motion::fade(0.19), Anim::INSTANT)
                 .enter_delay(0.05),
         );
     }
@@ -1388,6 +1411,12 @@ fn orbit_button(
     } else {
         ACCENT
     };
+    let fg = if accent { ON_ACCENT } else if enabled { PRIMARY } else { MUTED };
+    let glyph = match icon {
+        "play" | "pause" => motion::swap_glyph(orbit_icon("play", fg), orbit_icon("pause", fg), icon == "pause"),
+        "up" | "down" => motion::swap_glyph(orbit_icon("up", fg), orbit_icon("down", fg), icon == "down"),
+        _ => orbit_icon(icon, fg),
+    };
     feedback(
         el().key(key)
             .role("button")
@@ -1398,18 +1427,9 @@ fn orbit_button(
             .size(size, size)
             .radius(size * 0.5)
             .center()
-            .fill(c(if accent { primary } else { 0x3e3039 }).alpha(if enabled { 1. } else { 0.48 }))
-            .hover(c(if accent { 0xdddddc } else { 0x624759 }))
-            .child(orbit_icon(
-                icon,
-                if accent {
-                    ON_ACCENT
-                } else if enabled {
-                    PRIMARY
-                } else {
-                    MUTED
-                },
-            ))
+            .fill(c(if accent { primary } else { 0x343436 }).alpha(if enabled { 1. } else { 0.48 }))
+            .hover(c(if accent { 0xdddddc } else { 0x464649 }))
+            .child(glyph)
             .on_press(move |s: &mut State| {
                 if enabled {
                     apply(s);
@@ -1495,7 +1515,7 @@ fn shortcuts_sheet(s: &State, solid: bool) -> El {
         .padding(16.)
         .gap(8.)
         .transition(Transition::offset(0., -7.).combined(Transition::scale(0.98)))
-        .transition_motion(timed(0.19), timed(0.12))
+        .transition_motion(motion::fade(0.19), motion::fade(0.12))
         .child(
             row()
                 .w_full()
@@ -1574,6 +1594,7 @@ fn slider(
     } else {
         value as f32 / max as f32
     };
+    let dragging = s.scrub.is_some_and(|(active, _)| active == key);
     let bar = row()
         .w_full()
         .h(5.)
@@ -1587,13 +1608,26 @@ fn slider(
                 .fill(c(ACCENT)),
         )
         .child(el().grow(1. - done).min_w(0.));
-    let view = el()
+    let thumb = row().key("seek-thumb-track")
+        .w_full().center_y().h_full().absolute(0., 0.)
+        .child(el().grow(done).min_w(0.))
+        .child(el().key("seek-thumb").size(8., 8.).radius(4.)
+            .fill(c(PRIMARY))
+            .scale(if dragging { 1.25 } else { 1. })
+            .scale_motion(motion::POP)
+            )
+        .child(el().grow(1. - done).min_w(0.));
+    let mut view = el()
         .key(key)
         .role("slider")
         .label(title)
-        .h(17.)
+        .h(20.)
         .center()
         .child(bar);
+    if max != 0 {
+        view = view.child(thumb).range_value(f64::from(value), 0., f64::from(max))
+            .range_step(f64::from(step));
+    }
     if max == 0 {
         return view;
     }
@@ -1632,6 +1666,7 @@ fn local_view(s: &State, hover_reveal: bool) -> El {
         .duration
         .map(|d| d.as_millis().min(u32::MAX as u128) as u32)
         .unwrap_or(0);
+    #[cfg(not(target_os = "android"))]
     let mut page = col()
         .w_full()
         .gap(15.)
@@ -1694,6 +1729,13 @@ fn local_view(s: &State, hover_reveal: bool) -> El {
                         )),
                 ),
         );
+    #[cfg(target_os = "android")]
+    let mut page = col().w_full().gap(15.)
+        .child(heading("Local audio", "Play MP3 and FLAC offline."))
+        .child(col().w_full().gap(12.).padding(18.).radius(14.).fill(c(SIDE)).border(1., c(LINE))
+            .child(kicker("IMPORT AUDIO", ACCENT))
+            .child(label("Rune keeps an offline copy in this profile. Your original stays where it is.", 13., 500., MUTED).wrap())
+            .child(button("pick-local", "Choose an audio file", true, |_| {}).h(48.).on_press(crate::android_import::pick)));
     if let Some(err) = &audio.error {
         page = page.child(label(err.clone(), 13., 550., ERROR).wrap());
     }

@@ -81,7 +81,7 @@ pub fn render(s: &State, compact: bool, hover_reveal: bool) -> El {
     let (provider, spotify_count) = spotify_results(body, s, language, hover_reveal);
     body = provider;
     if local_count + catalog_count + spotify_count == 0 && !s.pending {
-        body = body.child(
+        body = body.child(crate::motion::reveal(
             label(
                 language.tr(
                     "No matches in your files or catalog. Try fewer words or search a music provider.",
@@ -91,8 +91,9 @@ pub fn render(s: &State, compact: bool, hover_reveal: bool) -> El {
                 510.,
                 MUTED,
             )
-            .wrap(),
-        );
+            .wrap().key("search-empty"),
+            0., 4., 0.18,
+        ));
     }
 
     let server_query = query.clone();

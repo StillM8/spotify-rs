@@ -397,6 +397,8 @@ impl Connection {
             .no_proxy()
             .connect_timeout(Duration::from_secs(8))
             .timeout(Duration::from_secs(90));
+        #[cfg(target_os = "android")]
+        { builder = builder.use_rustls_tls(); }
         if let Some(proxy) = &self.proxy {
             let proxy = reqwest::Proxy::https(proxy.as_str())
                 .map_err(|_| "The HTTPS proxy setting is invalid.".to_string())?;
@@ -476,6 +478,13 @@ impl Connection {
                         .map_err(|_| "Couldn’t create the download folder.".to_string())?;
                     builder.tempfile_in(dir)
                 } else {
+                    #[cfg(target_os = "android")]
+                    {
+                        let cache = rune::android::cache_dir()
+                            .ok_or_else(|| "Private audio cache is unavailable.".to_string())?;
+                        builder.tempfile_in(cache)
+                    }
+                    #[cfg(not(target_os = "android"))]
                     builder.tempfile()
                 }
                 .map_err(|_| "Couldn’t create the audio file.".to_string())?;

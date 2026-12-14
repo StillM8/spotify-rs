@@ -109,7 +109,11 @@ impl Profiles {
     }
 
     pub fn load() -> Result<Self, String> {
-        let base = dirs::data_local_dir()
+        #[cfg(target_os = "android")]
+        let data = rune::android::files_dir();
+        #[cfg(not(target_os = "android"))]
+        let data = dirs::data_local_dir();
+        let base = data
             .ok_or("No local profile data directory is available.")?
             .join("spotify-rs");
         Self::load_in(&base)

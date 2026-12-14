@@ -3,6 +3,9 @@ name = "spotify-rune"
 version = "0.1.0"
 edition = "2024"
 publish = false
+[lib]
+crate-type = ["rlib", "cdylib"]
+
 [dependencies]
 anyhow = "1.0.105"
 chrono = "0.4.45"
@@ -18,4 +21,14 @@ serde_json = "1.0.157"
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "sync", "time"] }
 url = "2.5.9"
 webbrowser = "1.2.8"
+
+
+[target.'cfg(not(target_os = "android"))'.dependencies]
 rune = { git = "https://github.com/anomalyco/rune", rev = "ea50a8f3227a95d7dbbe3b8792b519f5c5bad5b0", default-features = false, features = ["accessibility", "dbus", "embedded-fonts", "metal-backend", "x11", "tooling"] }
+
+[target.'cfg(target_os = "android")'.dependencies]
+rune = { git = "https://github.com/anomalyco/rune", rev = "ea50a8f3227a95d7dbbe3b8792b519f5c5bad5b0", default-features = false, features = ["accessibility", "embedded-fonts"] }
+openssl = { version = "0.10", features = ["vendored"] }
+ndk-context = "0.1.1"
+jni = "0.21.1"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }

@@ -1,3 +1,4 @@
+use crate::motion;
 use crate::{
     discovery::CatalogTab,
     preferences::{
@@ -57,7 +58,7 @@ pub fn render(s: &State, width: f32) -> El {
         for &tab in items {
             let active = tab == s.settings_tab;
             let title = tab.label(l);
-            nav = nav.child(
+            nav = nav.child(motion::feedback(
                 col()
                     .key(format!("settings-tab-{}", tab.key()))
                     .role("button")
@@ -79,14 +80,16 @@ pub fn render(s: &State, width: f32) -> El {
                     .child(
                         el().w_full()
                             .h(2.)
-                            .fill(c(WHITE).alpha(if active { 1. } else { 0. })),
+                            .fill(c(WHITE))
+                            .opacity(if active { 1. } else { 0. })
+                            .opacity_motion(motion::fade(0.16)),
                     )
                     .on_press(move |s: &mut State| {
                         s.settings_tab = tab;
                         s.preferences_status.clear();
                         s.scrub = None;
                     }),
-            );
+            ));
         }
         nav
     };
@@ -114,20 +117,20 @@ pub fn render(s: &State, width: f32) -> El {
         page.child(tabs(&[Display, Playback, Privacy, Connection, Startup]))
     };
     page = page.child(el().w_full().h(1.).fill(c(BORDER)));
-    if !s.preferences_status.is_empty() {
-        page = page.child(
-            label(&s.preferences_status, 12., 575., COPY)
-                .key("preferences-status")
-                .wrap(),
-        );
-    }
-    page.child(match s.settings_tab {
+    // Keep one line reserved so a save confirmation cannot move the active control.
+    page = page.child(
+        label(&s.preferences_status, 12., 575., COPY)
+            .key("preferences-status")
+            .min_h(17.)
+            .wrap(),
+    );
+    page.child(motion::reveal(match s.settings_tab {
         Display => display(s, width),
         Playback => playback(s, width),
         Privacy => privacy(s, width),
         Connection => connection(s, width),
         Startup => startup(s, width),
-    })
+    }, 0., 5., 0.20))
 }
 
 fn panel(key: &'static str) -> El {
@@ -173,7 +176,7 @@ fn control(
     selected: bool,
     click: impl Fn(&mut State) + 'static,
 ) -> El {
-    el().key(key.into())
+    motion::feedback(el().key(key.into())
         .role("button")
         .label(title)
         .focusable(true)
@@ -184,9 +187,9 @@ fn control(
         .radius(6.)
         .fill(c(if selected { WHITE } else { FIELD }))
         .hover(c(if selected { 0xdcdcdc } else { HOVER }))
-        .press_scale(0.975)
+        .motion(motion::PAINT)
         .child(label(title, 12., 620., if selected { INK } else { WHITE }))
-        .on_press(click)
+        .on_press(click))
 }
 
 fn switch(l: Language, key: &'static str, current: bool, change: fn(&mut Preferences, bool)) -> El {
@@ -200,10 +203,11 @@ fn switch(l: Language, key: &'static str, current: bool, change: fn(&mut Prefere
     } else {
         l.tr("Switch on", "Activar")
     };
-    row()
-        .key(format!("{key}-{}", if current { "off" } else { "on" }))
-        .role("button")
+    motion::feedback(row()
+        .key(key)
+        .role("switch")
         .label(action)
+        .checked(current)
         .focusable(true)
         .focus_ring(2., 1., c(WHITE))
         .h(30.)
@@ -211,14 +215,17 @@ fn switch(l: Language, key: &'static str, current: bool, change: fn(&mut Prefere
         .center_y()
         .px(1.)
         .radius(6.)
-        .child(label(state, 12., 600., if current { WHITE } else { COPY }))
+        .child(label(state, 12., 600., if current { WHITE } else { COPY }).w(24.).motion(motion::PAINT))
         .child(
             el().size(36., 20.)
                 .radius(10.)
+                .motion(motion::PAINT)
                 .fill(c(if current { WHITE } else { HOVER }))
                 .child(
-                    el().size(14., 14.)
-                        .radius(7.)
+                    el().key("switch-thumb").size(14., 14.)
+                        .radius(motion::nested_radius(10., 3.))
+                        .frame_motion(motion::LEAD)
+                        .motion(motion::PAINT)
                         .absolute(if current { 19. } else { 3. }, 3.)
                         .fill(c(if current { INK } else { 0xd3d3d4 })),
                 ),
@@ -226,7 +233,7 @@ fn switch(l: Language, key: &'static str, current: bool, change: fn(&mut Prefere
         .on_press(move |s: &mut State| {
             change(&mut s.preferences, !current);
             s.save_preferences();
-        })
+        }))
 }
 
 fn segmented<T: Copy + PartialEq + 'static>(
@@ -340,6 +347,7 @@ fn crossfade(s: &State, width: f32) -> El {
     let knob = 12.;
     let start = knob * 0.5;
     let progress = (track_width - knob) * selected;
+    let dragging = s.scrub.is_some_and(|(key, _)| key == FADE_SLIDER);
     let l = s.preferences.language;
     row()
         .center_y()
@@ -367,13 +375,15 @@ fn crossfade(s: &State, width: f32) -> El {
                         .fill(c(HOVER)),
                 )
                 .child(
-                    el().absolute(start, 15.)
+                    el().key("crossfade-fill").absolute(start, 15.)
+                        .frame_motion(motion::scrub_motion(dragging))
                         .size(progress, 4.)
                         .radius(2.)
                         .fill(c(WHITE)),
                 )
                 .child(
-                    el().absolute(progress, 11.)
+                    el().key("crossfade-thumb").absolute(progress, 11.)
+                        .frame_motion(motion::scrub_motion(dragging))
                         .size(knob, knob)
                         .radius(6.)
                         .fill(c(WHITE)),
@@ -397,7 +407,8 @@ fn crossfade(s: &State, width: f32) -> El {
         .child(
             label(format!("{display} s"), 12., 660., WHITE)
                 .key("settings-crossfade-value")
-                .w(32.),
+                .font_features([(*b"tnum", 1)])
+                .w(36.),
         )
 }
 

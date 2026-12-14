@@ -1,11 +1,12 @@
 //! Shared navigation with a docked desktop library and a compact-window drawer.
+use crate::motion;
 use crate::{
     backend::Cmd,
     state::{Page, State},
     view::{ACCENT, BG, CARD, LINE, MUTED, PRIMARY, artwork, c, feedback, label, reveal},
 };
 use rune::{
-    Anim, Color, Curve, Easing, El, Shape, TextStyle, Transition, col, el, row, text_input,
+    Anim, Color, El, Shape, TextStyle, Transition, col, el, row, text_input,
 };
 
 #[derive(Clone, Copy)]
@@ -501,7 +502,8 @@ pub fn drawer(root: El, s: &State, width: f32, height: f32, inset: f32) -> El {
             .size(width, (height - top).max(1.))
             .fill(c(BG).alpha(0.52))
             .raise()
-            .transition_motion(Curve::tween(0.14, Easing::EASE_OUT), Anim::INSTANT)
+            .transition(Transition::opacity())
+            .transition_motion(motion::fade(0.15), Anim::INSTANT)
             .on_press(|s: &mut State, tx: &mut rune::Tx| close_library(s, tx, false)),
     )
     .child(
@@ -509,12 +511,13 @@ pub fn drawer(root: El, s: &State, width: f32, height: f32, inset: f32) -> El {
             panel(s, pane_width, false)
                 .absolute(inset, top)
                 .h(pane_height)
+                .frame_motion(motion::SOFT)
                 .shadow(7., 28., c(0x050505).alpha(0.68))
                 .raise(),
             -5.,
             0.19,
         )
         .transition(Transition::offset(-10., 0.).combined(Transition::opacity()))
-        .transition_motion(Curve::tween(0.19, Easing::EASE_OUT), Anim::INSTANT),
+        .transition_motion(motion::fade(0.22), Anim::INSTANT),
     )
 }

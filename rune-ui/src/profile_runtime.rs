@@ -114,7 +114,7 @@ impl State {
                 Err(err) => self.library_status = err,
             }
             self.discovery.load_private_in(&root);
-            self.source.scope(Some(&root), legacy);
+            self.source.scope(Some(&root), legacy && !cfg!(target_os = "android"));
             self.source.load_settings();
             self.profile_downloads_bytes = self.source.downloads_bytes();
         }

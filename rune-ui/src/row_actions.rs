@@ -1,4 +1,5 @@
 //! Playback rows share an accessible, in-flow action menu across pointer types.
+use crate::motion;
 use crate::{
     state::State,
     view::{ACCENT, CARD, HOVER, LINE, MUTED, PRIMARY, c, feedback, label, orbit_icon},
@@ -48,7 +49,7 @@ pub fn icon(
 /// Keep the action's slot in the row so revealing it never shifts the track title.
 pub fn reveal_on_hover(el: El, enabled: bool) -> El {
     if enabled {
-        el.group_opacity(0., 1.)
+        el.group_opacity(0., 1.).group_motion(motion::fade(0.14), motion::fade(0.10))
     } else {
         el
     }
@@ -147,15 +148,15 @@ pub fn attach(
         .into_iter()
         .fold(col().w_full().gap(2.), |list, action| list.child(action));
     col().w_full().gap(3.).child(base).child(
-        col()
+        motion::reveal(col()
             .key("track-actions-panel")
             .w_full()
             .padding(6.)
             .gap(2.)
-            .radius(9.)
+            .radius(12.)
             .fill(c(CARD))
             .border(1., c(LINE))
-            .child(actions),
+            .child(actions), 0., 4., 0.16),
     )
 }
 

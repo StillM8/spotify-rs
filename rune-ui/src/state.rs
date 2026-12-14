@@ -83,6 +83,8 @@ pub struct State {
     pub library_rail_expanded: bool,
     pub library_drawer_open: bool,
     pub library_status: String,
+    #[cfg(target_os = "android")]
+    pub android_import: Option<crate::android_import::Import>,
     pub source: crate::server::Source,
     pub server_audio: Option<tempfile::NamedTempFile>,
 }
@@ -154,6 +156,8 @@ impl State {
             library_rail_expanded: false,
             library_drawer_open: false,
             library_status: String::new(),
+            #[cfg(target_os = "android")]
+            android_import: None,
             source: crate::server::Source::default(),
             server_audio: None,
         }

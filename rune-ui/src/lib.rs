@@ -1,0 +1,839 @@
+#[cfg(target_os = "android")]
+mod android_import;
+mod backend;
+mod catalog;
+mod catalog_links;
+mod catalog_view;
+mod config;
+mod control_api;
+mod discovery;
+mod library;
+mod library_rail;
+mod listening;
+mod local_audio;
+mod local_cover;
+mod model;
+mod motion;
+mod navigation;
+mod playlist_share;
+mod preferences;
+mod profile_card;
+mod profile_runtime;
+mod profile_view;
+mod profiles;
+mod row_actions;
+mod search_view;
+mod server;
+mod settings_view;
+mod spotify_link;
+mod state;
+mod transport;
+mod view;
+
+use rune::{AppSpec, Key, KeyEvent, Tx};
+use state::State;
+use std::{
+    io::{self, Read},
+    path::Path,
+    time::Duration,
+};
+
+pub fn start() {
+    rune::App::new(AppSpec::<State> {
+        min_size: if cfg!(target_os = "android") { None } else { Some((740., 550.)) },
+        on_key: Some(window_key),
+        setup: Some(|s, wake| {
+            if !s.demo {
+                s.worker_wake = Some(wake.clone());
+                let api_wake = wake.clone();
+                s.restart_backend();
+                if let Some(path) = std::env::var_os("RUNE_CONTROL_TOKEN_FILE") {
+                    let port = std::env::var("RUNE_CONTROL_PORT").ok()
+                        .map_or(Some(control_api::DEFAULT_PORT), |v| v.parse::<u16>().ok().filter(|p| *p != 0));
+                    if let Some(port) = port {
+                        let result = read_control_token(Path::new(&path))
+                            .and_then(|token| control_api::ControlApi::start(token.trim_end_matches(['\r', '\n']), port, move || api_wake()));
+                        match result {
+                            Ok(api) => {
+                                api.update(s.control_snapshot());
+                                s.control_api = Some(api);
+                            }
+                            Err(_) => s.status = "Playback API could not start. Check the private token file and local port.".into(),
+                        }
+                    } else {
+                        s.status = "RUNE_CONTROL_PORT must be a valid, nonzero port.".into();
+                    }
+                }
+            }
+        }),
+        poll: Some(|s, now, tx: &mut Tx| {
+            let mut changed = s.receive() | s.local_audio.poll() | s.poll_source();
+            #[cfg(target_os = "android")]
+            {
+                changed |= android_import::poll(s);
+                if s.android_import.is_some() {
+                    tx.wake_after(Duration::from_millis(80));
+                }
+            }
+            changed |= s.poll_transport();
+            changed |= poll_control_requests(s);
+            changed |= s.observe_listening();
+            changed |= s.local_covers.poll();
+            if s.local_covers.pending() {
+                tx.wake_after(Duration::from_millis(35));
+            }
+            if let Some(api) = &s.control_api {
+                api.update(s.control_snapshot());
+            }
+            let local = s.local_audio.snapshot();
+            if local.path.is_some()
+                || s.source.busy
+                || matches!(s.page, state::Page::Local | state::Page::Sources)
+            {
+                tx.wake_after(Duration::from_millis(100));
+            }
+            if s.premium {
+                if s.playback.as_ref().is_some_and(|p| p.is_playing) {
+                    tx.wake_after(Duration::from_millis(100));
+                    changed |= s.page != state::Page::Local;
+                }
+                if now >= s.refresh_at {
+                    s.send(backend::Cmd::RefreshPlayback);
+                    s.refresh_at = now + 3.;
+                }
+                tx.wake_after(Duration::from_secs_f64((s.refresh_at - now).max(0.1)));
+            }
+            changed
+        }),
+        scenes: &[
+            ("profiles", |s| {
+                s.demo = true;
+                let _ = s.profiles.rename_active("Alex");
+                let _ = s.profiles.create("Guest");
+                s.profile_panel.rename_name = rune::TextEdit::new("Alex");
+                s.navigate(state::Page::Profile);
+            }),
+            ("settings", |s| {
+                s.demo = true;
+                s.navigate(state::Page::Settings);
+            }),
+            ("settings-crossfade", |s| {
+                s.demo = true;
+                s.preferences.crossfade_seconds = 5;
+                s.settings_tab = settings_view::SettingsTab::Playback;
+                s.navigate(state::Page::Settings);
+            }),
+            ("settings-es", |s| {
+                s.demo = true;
+                s.preferences.language = preferences::Language::Spanish;
+                s.navigate(state::Page::Settings);
+            }),
+            ("settings-zoom", |s| {
+                s.demo = true;
+                s.preferences.zoom_percent = 130;
+                s.navigate(state::Page::Settings);
+            }),
+            ("orbit", |s| {
+                s.seed();
+                s.seed_transport_demo();
+                s.island_open = true;
+            }),
+            ("orbit-mini", |s| {
+                s.seed();
+                s.seed_transport_demo();
+            }),
+            ("shortcuts", |s| {
+                s.seed();
+                s.seed_transport_demo();
+                s.shortcuts_open = true;
+            }),
+            ("catalog", |s| {
+                s.demo = true;
+                s.navigate(state::Page::Catalog);
+            }),
+            ("catalog-albums", |s| {
+                s.demo = true;
+                s.navigate(state::Page::Catalog);
+                s.discovery.tab(discovery::CatalogTab::Albums);
+            }),
+            ("catalog-detail", |s| {
+                s.demo = true;
+                s.navigate(state::Page::Catalog);
+                s.discovery.choose("demo-glass-tide".into());
+            }),
+            ("catalog-listening", |s| {
+                s.demo = true;
+                s.navigate(state::Page::Catalog);
+                s.discovery.tab(discovery::CatalogTab::Listening);
+                s.discovery.seed_insights();
+            }),
+            ("catalog-sharing", |s| {
+                s.demo = true;
+                s.navigate(state::Page::Catalog);
+                s.discovery.tab(discovery::CatalogTab::Share);
+                s.discovery.add_share("demo-glass-tide");
+                s.discovery.add_share("demo-faint-transmitter");
+            }),
+            ("login", |s| s.demo = true),
+            ("home", |s| s.seed()),
+            ("library-drawer", |s| {
+                s.seed();
+                s.library_drawer_open = true;
+            }),
+            ("sources", |s| {
+                s.demo = true;
+                s.navigate(state::Page::Sources);
+            }),
+            ("local", |s| {
+                s.demo = true;
+                s.navigate(state::Page::Local);
+            }),
+            ("playlist", |s| {
+                s.seed();
+                s.select_playlist(s.playlists[0].clone());
+            }),
+            ("search", |s| {
+                s.seed();
+                s.query = rune::TextEdit::new("night");
+                s.search();
+            }),
+            ("liked", |s| {
+                s.seed();
+                s.navigate(state::Page::Liked);
+            }),
+            ("queue", |s| {
+                s.seed();
+                s.navigate(state::Page::Queue);
+            }),
+        ],
+        ..AppSpec::new(
+            "Spotify-rs · Rune",
+            profile_runtime::startup_dimensions(),
+            initial_state,
+            view::render,
+        )
+    }).media_keys().run();
+}
+
+fn read_control_token(path: &Path) -> io::Result<String> {
+    let invalid = || {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "expected a private regular token file",
+        )
+    };
+    if !std::fs::metadata(path)?.is_file() {
+        return Err(invalid());
+    }
+    let file = std::fs::File::open(path)?;
+    let metadata = file.metadata()?;
+    if !metadata.is_file() || metadata.len() > 256 {
+        return Err(invalid());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if metadata.permissions().mode() & 0o077 != 0 {
+            return Err(invalid());
+        }
+    }
+    let mut token = String::new();
+    file.take(257).read_to_string(&mut token)?;
+    if token.len() > 256 {
+        return Err(invalid());
+    }
+    Ok(token)
+}
+
+fn initial_state() -> State {
+    let mut state = State::new();
+    let args = std::env::args_os().skip(1).collect::<Vec<_>>();
+    let preview = args.iter().any(|arg| arg == "--scene" || arg == "--demo");
+    if !preview {
+        state.initialize_profiles();
+        #[cfg(target_os = "android")]
+        { state.local_only = true; }
+    }
+    let mut args = args.into_iter();
+    while let Some(arg) = args.next() {
+        if arg == "--demo" {
+            state.seed();
+        } else if arg == "--local-file" {
+            if let Some(path) = args.next() {
+                state.local_only = true;
+                state.navigate(state::Page::Local);
+                state.local_path = rune::TextEdit::new(path.to_string_lossy());
+                state.play_local(std::path::PathBuf::from(path));
+            }
+            break;
+        }
+    }
+    state
+}
+
+fn window_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
+    if event.key == Key::Escape {
+        if s.row_menu.take().is_some() {
+            return true;
+        }
+        if s.shortcuts_open {
+            s.shortcuts_open = false;
+            return true;
+        }
+        if s.island_open {
+            s.island_open = false;
+            return true;
+        }
+    }
+    if tx.text_focused() {
+        return false;
+    }
+    if !event.mods.shift && event.is_command('k') {
+        s.navigate(state::Page::Search);
+        tx.focus("query", true);
+        return true;
+    }
+    if event.mods.shift && event.is_command('k') {
+        s.shortcuts_open = !s.shortcuts_open;
+        return true;
+    }
+    if event.mods.shift && event.is_command('p') && s.transport_info().source != "idle" {
+        s.island_open = !s.island_open;
+        return true;
+    }
+    s.transport_key(event)
+}
+
+fn poll_control_requests(s: &mut State) -> bool {
+    use control_api::ApiCommand as C;
+    use transport::Action as A;
+    let mut changed = false;
+    // The service queue is bounded. Cap work per poll as well.
+    for _ in 0..16 {
+        let Some(command) = s.control_api.as_ref().and_then(|api| api.try_recv()) else {
+            break;
+        };
+        if s.transport_info().source == "spotify" {
+            continue;
+        }
+        changed |= s.apply_transport(match command {
+            C::Play => A::Play,
+            C::Pause => A::Pause,
+            C::Toggle => A::Toggle,
+            C::Next => A::Next,
+            C::Previous => A::Previous,
+            C::Seek { position_ms } => A::Seek(position_ms),
+            C::Shuffle => A::Shuffle,
+            C::Repeat => A::Repeat,
+            C::Stop => A::Stop,
+        });
+    }
+    changed
+}
+
+#[cfg(test)]
+mod navigation_tests {
+    use super::*;
+    use rune::{Env, Runtime};
+    use state::Page;
+
+    fn click(rt: &mut Runtime<State>, key: &str) {
+        for _ in 0..21 {
+            rt.frame(1.0 / 60.0);
+        }
+        let (x, y) = rt.find(key).unwrap_or_else(|| panic!("missing {key}"));
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(1.0 / 60.0);
+    }
+
+    #[test]
+    fn moves_through_the_real_rune_views_with_sample_data() {
+        let env = Env {
+            system_dark: true,
+            scale: 1.0,
+        };
+        let mut s = State::new();
+        s.seed();
+        let mut rt = Runtime::new(s, view::render, (1140.0, 760.0), env);
+        rt.frame(0.);
+        click(&mut rt, "home-card-0");
+        assert_eq!(rt.state.page, Page::Playlist);
+        assert!(rt.find("open-track-0").is_some());
+        click(&mut rt, "open-track-0");
+        assert!(
+            rt.state
+                .last_uri
+                .as_deref()
+                .unwrap()
+                .starts_with("spotify:track:")
+        );
+        click(&mut rt, "footer-web");
+        assert!(rt.state.status.contains("Web Player"));
+        click(&mut rt, "liked");
+        assert_eq!(rt.state.page, Page::Liked);
+        assert_eq!(rt.state.liked.len(), 4);
+        click(&mut rt, "queue");
+        assert_eq!(rt.state.page, Page::Queue);
+        assert!(rt.state.current.is_some());
+        click(&mut rt, "search-submit");
+        assert_eq!(rt.state.page, Page::Search);
+        rt.state.query = rune::TextEdit::new("test");
+        click(&mut rt, "search-submit");
+        assert!(!rt.state.results.albums.is_empty());
+        click(&mut rt, "home");
+        assert_eq!(rt.state.page, Page::Home);
+    }
+
+    #[test]
+    fn playlist_cover_actions_open_the_same_menu_from_right_click_hold_and_ellipsis() {
+        let mut s = State::new();
+        s.seed();
+        s.select_playlist(s.playlists[0].clone());
+        let mut rt = Runtime::new(s, view::render, (390., 844.), Env::new(true, 1.0));
+        rt.frame(0.);
+        for _ in 0..24 {
+            rt.frame(1. / 60.);
+        }
+        assert!(rt.find("playlist-open").is_some());
+        let (x, y) = rt.find("open-track-0").unwrap();
+        rt.secondary_down(x, y);
+        rt.secondary_up(x, y);
+        rt.frame(0.);
+        assert!(rt.find("track-menu-play-0").is_some());
+        assert!(rt.state.last_uri.is_none());
+        click(&mut rt, "track-actions-0");
+        assert!(rt.state.row_menu.is_none());
+
+        let (x, y) = rt.find("open-track-0").unwrap();
+        let started = rt.clock();
+        rt.touch(1, rune::TouchPhase::Started, x, y, started);
+        for _ in 0..37 {
+            rt.frame(1. / 60.);
+        }
+        let ended = rt.clock();
+        rt.touch(1, rune::TouchPhase::Ended, x, y, ended);
+        rt.frame(0.);
+        assert!(rt.find("track-menu-play-0").is_some());
+        assert!(
+            rt.state.last_uri.is_none(),
+            "holding the cover must not start playback"
+        );
+        click(&mut rt, "track-menu-play-0");
+        assert!(rt.state.row_menu.is_none());
+        assert!(
+            rt.state
+                .last_uri
+                .as_deref()
+                .is_some_and(|uri| uri.starts_with("spotify:track:"))
+        );
+    }
+
+    #[test]
+    fn server_row_actions_reveal_on_hover_and_keyboard_focus_without_shifting() {
+        let mut s = State::new();
+        s.demo = true;
+        s.preferences.animated_art = false;
+        s.navigate(Page::Sources);
+        s.source.connected = true;
+        s.source.tracks = serde_json::from_value(serde_json::json!([
+            {"id":"server-1","title":"First track","artist":"First performer","suffix":"mp3"},
+            {"id":"server-2","title":"Second track","artist":"Second performer","suffix":"flac"}
+        ]))
+        .unwrap();
+        let mut rt = Runtime::new(s, view::render, (1140., 840.), Env::new(true, 1.0));
+        let node = |rt: &Runtime<State>, key: &str| {
+            rt.elements()
+                .into_iter()
+                .find(|e| e.key.as_deref() == Some(key) && !e.exiting)
+                .unwrap_or_else(|| panic!("missing {key}"))
+        };
+        let settle = |rt: &mut Runtime<State>| {
+            for _ in 0..24 {
+                rt.frame(1. / 60.);
+            }
+        };
+        settle(&mut rt);
+        let download = node(&rt, "source-save-0");
+        assert_eq!(download.opacity, 0.);
+        assert_eq!(node(&rt, "source-play-0-glyph").opacity, 0.);
+        assert!(
+            node(&rt, "source-play-0").opacity > 0.99,
+            "the cover itself stays visible"
+        );
+        assert!(node(&rt, "source-actions-0").opacity > 0.99);
+
+        let (x, y) = rt.find("source-row-0").unwrap();
+        rt.pointer_move(x, y);
+        settle(&mut rt);
+        let hovered = node(&rt, "source-save-0");
+        assert!(hovered.opacity > 0.99);
+        assert_eq!(
+            hovered.target, download.target,
+            "revealing actions must not move buttons"
+        );
+        assert!(node(&rt, "source-play-0-glyph").opacity > 0.99);
+        assert_eq!(node(&rt, "source-save-1").opacity, 0.);
+
+        rt.pointer_move(1., 1.);
+        settle(&mut rt);
+        assert_eq!(node(&rt, "source-save-0").opacity, 0.);
+        for _ in 0..rt.elements().iter().filter(|e| e.focusable).count() + 1 {
+            rt.key(KeyEvent::from(Key::Tab));
+            rt.frame(0.);
+            if node(&rt, "source-save-0").focused {
+                break;
+            }
+        }
+        settle(&mut rt);
+        assert!(node(&rt, "source-save-0").focused);
+        assert!(node(&rt, "source-save-0").opacity > 0.99);
+    }
+
+    #[test]
+    fn home_server_icons_and_context_menu_fit_a_phone_width() {
+        let mut s = State::new();
+        s.demo = true;
+        s.navigate(Page::Sources);
+        s.source.connected = true;
+        s.source.tracks = serde_json::from_value(serde_json::json!([{
+            "id":"server-1","title":"A long title clipped rather than pushing icons offscreen",
+            "artist":"First performer","suffix":"mp3"
+        },{
+            "id":"server-2","title":"The same recording title","artist":"Another performer","suffix":"flac"
+        }])).unwrap();
+        let mut rt = Runtime::new(s, view::render, (320., 700.), Env::new(true, 1.0));
+        rt.set_touch_controls(true);
+        rt.frame(0.);
+        for _ in 0..24 {
+            rt.frame(1. / 60.);
+        }
+        let (play_x, _) = rt.find("source-play-0").unwrap();
+        let (save_x, _) = rt.find("source-save-0").unwrap();
+        let (menu_x, _) = rt.find("source-actions-0").unwrap();
+        assert!(play_x < save_x && save_x < menu_x && menu_x + 21. <= 320.);
+        for key in ["source-play-0-glyph", "source-save-0", "source-actions-0"] {
+            assert!(
+                rt.elements()
+                    .iter()
+                    .any(|e| e.key.as_deref() == Some(key) && e.opacity > 0.99),
+                "{key} must be visible with no hover on touch",
+            );
+        }
+        click(&mut rt, "source-actions-0");
+        assert!(rt.find("source-menu-save-0").is_some());
+        click(&mut rt, "source-actions-1");
+        assert!(rt.find("source-menu-save-0").is_none());
+        assert!(rt.find("source-menu-save-1").is_some());
+    }
+
+    #[test]
+    fn d3_settings_toggle_keeps_focus_target_and_supports_system_reduce_motion() {
+        let mut state = State::new();
+        state.demo = true;
+        state.navigate(Page::Settings);
+        state.settings_tab = crate::settings_view::SettingsTab::Playback;
+        let mut rt = Runtime::new(state, view::render, (1140., 840.), Env::new(true, 1.0));
+        rt.set_system_reduced_motion(true);
+        rt.frame(0.);
+        let thumb = |rt: &Runtime<State>| {
+            rt.elements().into_iter().filter(|e| e.key.as_deref() == Some("switch-thumb") && !e.exiting)
+                .map(|e| e.target).collect::<Vec<_>>()
+        };
+        let start = thumb(&rt);
+        assert!(!start.is_empty());
+        let original = rt.state.preferences.autoplay;
+        let hit = rt.find("settings-autoplay").unwrap();
+        click(&mut rt, "settings-autoplay");
+        assert_eq!(rt.state.preferences.autoplay, !original);
+        assert_eq!(rt.find("settings-autoplay"), Some(hit));
+        assert_ne!(thumb(&rt), start);
+        assert!(rt.reduced_motion());
+    }
+
+    #[test]
+    fn compact_library_and_offline_navigation_remain_usable() {
+        let env = Env {
+            system_dark: true,
+            scale: 1.0,
+        };
+        let mut s = State::new();
+        s.seed();
+        let mut rt = Runtime::new(s, view::render, (740.0, 550.0), env);
+        rt.frame(0.);
+        click(&mut rt, "shelf-playlist-1");
+        assert_eq!(rt.state.page, Page::Playlist);
+        assert_eq!(rt.state.selected.as_ref().unwrap().name, "Deep Focus");
+        click(&mut rt, "top-library");
+        click(&mut rt, "local");
+        assert_eq!(rt.state.page, Page::Local);
+        assert!(rt.find("local-path").is_some());
+        click(&mut rt, "top-library");
+        click(&mut rt, "sources");
+        assert_eq!(rt.state.page, Page::Sources);
+        assert!(rt.find("source-url").is_some());
+    }
+
+    #[test]
+    fn orbit_controls_the_same_transport_at_compact_size() {
+        let env = Env {
+            system_dark: true,
+            scale: 1.0,
+        };
+        let mut s = State::new();
+        s.seed_transport_demo();
+        let mut rt = Runtime::new(s, view::render, (740.0, 550.0), env);
+        rt.frame(0.);
+        click(&mut rt, "island-expand");
+        assert!(rt.state.island_open);
+        click(&mut rt, "island-next");
+        assert_eq!(rt.state.transport_info().title, "Intro");
+        click(&mut rt, "island-toggle");
+        assert!(!rt.state.transport_info().playing);
+        click(&mut rt, "island-repeat");
+        assert_eq!(rt.state.transport_info().repeat, "all");
+        click(&mut rt, "island-help");
+        assert!(rt.state.shortcuts_open);
+        click(&mut rt, "close-shortcuts");
+        assert!(!rt.state.shortcuts_open);
+        click(&mut rt, "island-expand");
+        assert!(!rt.state.island_open);
+    }
+
+    #[test]
+    fn sample_catalog_works_without_spotify_and_builds_a_share_list() {
+        let env = Env {
+            system_dark: true,
+            scale: 1.0,
+        };
+        let mut s = State::new();
+        s.demo = true;
+        let mut rt = Runtime::new(s, view::render, (1140.0, 760.0), env);
+        rt.frame(0.);
+        click(&mut rt, "login-catalog");
+        assert_eq!(rt.state.page, Page::Catalog);
+        assert!(rt.state.account.is_none());
+        click(&mut rt, "catalog-albums");
+        assert_eq!(rt.state.discovery.tab, discovery::CatalogTab::Albums);
+        click(&mut rt, "catalog-recordings");
+        click(&mut rt, "catalog-record-demo-glass-tide");
+        assert_eq!(
+            rt.state.discovery.selected.as_deref(),
+            Some("demo-glass-tide")
+        );
+        click(&mut rt, "catalog-share-add");
+        click(&mut rt, "catalog-sharing");
+        assert_eq!(
+            rt.state.discovery.playlist.entries()[0].id,
+            "demo-glass-tide"
+        );
+        assert!(rt.find("share-export").is_some());
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("shared.json");
+        rt.state.discovery.playlist_path = rune::TextEdit::new(path.to_str().unwrap());
+        click(&mut rt, "share-export");
+        let exported = crate::playlist_share::PlaylistManifest::read_file(&path).unwrap();
+        assert_eq!(exported.entries()[0].id, "demo-glass-tide");
+        let raw = std::fs::read_to_string(&path).unwrap();
+        assert!(!raw.contains("url"));
+        assert!(!raw.contains(path.to_str().unwrap()));
+        rt.state.discovery.playlist = crate::playlist_share::PlaylistManifest::default();
+        click(&mut rt, "share-import");
+        assert_eq!(
+            rt.state.discovery.playlist.entries()[0].id,
+            "demo-glass-tide"
+        );
+    }
+
+    #[test]
+    fn profile_switch_never_carries_live_account_or_preferences() {
+        let env = Env {
+            system_dark: true,
+            scale: 1.0,
+        };
+        let mut s = State::new();
+        s.seed_transport_demo();
+        let other = s.profiles.create("Second listener").unwrap();
+        s.preferences.zoom_percent = 115;
+        s.query = rune::TextEdit::new("first listener query");
+        s.navigate(Page::Profile);
+        let mut rt = Runtime::new(s, view::render, (1140.0, 760.0), env);
+        rt.frame(0.);
+        click(&mut rt, &format!("switch-profile-{other}"));
+        assert_eq!(rt.state.profiles.active().id, other);
+        assert!(rt.state.account.is_none());
+        assert!(rt.state.query.text.is_empty());
+        assert!(rt.state.playlists.is_empty());
+        assert!(rt.state.playback.is_none());
+        assert_eq!(rt.state.preferences.zoom_percent, 100);
+        assert!(!rt.state.profile_panel.share_counts);
+        assert!(rt.find("top-settings").is_some());
+    }
+
+    #[test]
+    fn signed_out_search_and_settings_are_reachable_from_top_bar() {
+        let env = Env {
+            system_dark: true,
+            scale: 1.0,
+        };
+        let mut s = State::new();
+        s.demo = true;
+        s.query = rune::TextEdit::new("Glass Tide");
+        let mut rt = Runtime::new(s, view::render, (740.0, 550.0), env);
+        rt.frame(0.);
+        click(&mut rt, "search-submit");
+        assert_eq!(rt.state.page, Page::Search);
+        assert!(rt.state.account.is_none());
+        assert!(!rt.state.pending);
+        click(&mut rt, "top-settings");
+        assert_eq!(rt.state.page, Page::Settings);
+        click(&mut rt, "settings-tab-playback");
+        assert!(rt.find("settings-tab-display").is_some());
+    }
+
+    #[test]
+    fn crossfade_is_adjustable_in_settings_and_can_be_turned_off() {
+        let env = Env {
+            system_dark: true,
+            scale: 1.0,
+        };
+        let mut s = State::new();
+        s.demo = true;
+        s.navigate(Page::Settings);
+        s.settings_tab = settings_view::SettingsTab::Playback;
+        let mut rt = Runtime::new(s, view::render, (1140.0, 760.0), env);
+        rt.frame(0.);
+        click(&mut rt, "settings-crossfade");
+        assert_eq!(rt.state.preferences.crossfade_seconds, 6);
+        click(&mut rt, "settings-crossfade-off");
+        assert_eq!(rt.state.preferences.crossfade_seconds, 0);
+    }
+
+    #[test]
+    fn desktop_library_stays_docked_and_respects_toggle_after_resize() {
+        let mut s = State::new();
+        s.seed();
+        s.preferences.animated_art = false;
+        let mut rt = Runtime::new(s, view::render, (1280., 800.), Env::new(true, 1.0));
+        rt.frame(0.);
+        assert!(rt.find("library-sidebar").is_some());
+        assert!(rt.find("library-scrim").is_none());
+        let left = rt.presented("library-sidebar").unwrap().0;
+        let right = rt.presented("main-column").unwrap().0;
+        assert!(right[0] >= left[0] + left[2]);
+        assert!(left[3] > 0. && right[3] > 0.);
+        click(&mut rt, "library-0");
+        assert_eq!(rt.state.page, Page::Playlist);
+        assert!(rt.find("library-sidebar").is_some());
+        click(&mut rt, "local");
+        assert_eq!(rt.state.page, Page::Local);
+        assert!(rt.find("library-sidebar").is_some());
+        click(&mut rt, "catalog");
+        assert_eq!(rt.state.page, Page::Catalog);
+        assert!(rt.find("library-sidebar").is_some());
+        click(&mut rt, "top-library");
+        assert!(!rt.state.preferences.library_sidebar_open);
+        assert!(rt.find("library-sidebar").is_none());
+        assert!(rt.presented("main-column").unwrap().0[2] > right[2]);
+
+        let shortcut = || KeyEvent {
+            key: Key::Command('l'),
+            mods: rune::Mods {
+                shift: true,
+                cmd: true,
+                ctrl: true,
+                ..rune::Mods::NONE
+            },
+        };
+        rt.key(shortcut());
+        rt.frame(0.);
+        assert!(rt.state.preferences.library_sidebar_open);
+        assert!(rt.find("library-sidebar").is_some());
+
+        rt.set_viewport((390., 800.), 1.);
+        rt.frame(0.);
+        assert!(rt.find("library-sidebar").is_none());
+        assert!(rt.find("library-drawer").is_none());
+        rt.key(shortcut());
+        rt.frame(0.);
+        assert!(rt.state.library_drawer_open);
+        assert!(rt.state.preferences.library_sidebar_open);
+        rt.key(KeyEvent::from(Key::Escape));
+        rt.frame(0.);
+        assert!(!rt.state.library_drawer_open);
+        rt.set_viewport((1280., 800.), 1.);
+        rt.frame(0.);
+        assert!(rt.find("library-sidebar").is_some());
+    }
+
+    #[test]
+    fn library_drawer_releases_width_and_closes_on_selection() {
+        let env = Env {
+            system_dark: true,
+            scale: 1.0,
+        };
+        let mut s = State::new();
+        s.seed();
+        s.preferences.zoom_percent = 130;
+        let mut rt = Runtime::new(s, view::render, (740.0, 550.0), env);
+        rt.frame(0.);
+        assert!(rt.find("library-drawer").is_none());
+        let before = rt.find("home-card-0").unwrap();
+        click(&mut rt, "top-library");
+        assert!(rt.state.library_drawer_open);
+        assert!(rt.find("library-drawer").is_some());
+        assert_eq!(before, rt.find("home-card-0").unwrap());
+        click(&mut rt, "library-close");
+        assert!(!rt.state.library_drawer_open);
+        click(&mut rt, "top-library");
+        click(&mut rt, "library-0");
+        assert_eq!(rt.state.page, Page::Playlist);
+        assert!(!rt.state.library_drawer_open);
+    }
+
+    #[test]
+    fn welcome_has_both_guest_handoffs() {
+        let env = Env {
+            system_dark: true,
+            scale: 1.0,
+        };
+        let mut s = State::new();
+        s.demo = true;
+        let mut rt = Runtime::new(s, view::render, (950., 690.), env);
+        rt.frame(0.);
+        assert!(rt.find("sign-in").is_some());
+        click(&mut rt, "guest");
+        assert_eq!(rt.state.last_uri.as_deref(), Some("spotify:"));
+        assert!(rt.state.status.contains("Web Player"));
+        click(&mut rt, "login-web");
+        assert_eq!(rt.state.page, Page::Local);
+        assert!(rt.find("local-path").is_some());
+    }
+}
+
+#[cfg(target_os = "android")]
+rune::android_main!(start);
+
+// CPAL queries Android's audio capabilities via JNI, outside Rune's UI thread.
+// A process-lifetime Application reference is safe across Activity rotations.
+#[cfg(target_os = "android")]
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_stillm8_runemusic_preview_RuneMusicApplication_installAudioContext(
+    env: jni::JNIEnv<'_>,
+    _this: jni::objects::JObject<'_>,
+    application: jni::objects::JObject<'_>,
+) -> jni::sys::jboolean {
+    static INITIALIZED: std::sync::OnceLock<()> = std::sync::OnceLock::new();
+    if INITIALIZED.get().is_some() {
+        return jni::sys::JNI_TRUE;
+    }
+    let (Ok(vm), Ok(context)) = (env.get_java_vm(), env.new_global_ref(application)) else {
+        return jni::sys::JNI_FALSE;
+    };
+    INITIALIZED.get_or_init(move || {
+        // SAFETY: live VM and global Application reference, initialized once before Rune starts.
+        unsafe { ndk_context::initialize_android_context(vm.get_java_vm_pointer().cast(), context.as_obj().as_raw().cast()) };
+        std::mem::forget(context);
+    });
+    jni::sys::JNI_TRUE
+}
