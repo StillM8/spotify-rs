@@ -1893,7 +1893,10 @@ pub(crate) fn device_tracks(s: &State, hover_reveal: bool) -> El {
     let transport = s.transport_info();
     for (i, entry) in s.library.entries().iter().enumerate() {
         let path = entry.path.clone();
-        let label_name = entry.name();
+        let sample = crate::open_music::is_sample(&path);
+        let label_name = if sample {
+            path.file_stem().map(|name| name.to_string_lossy().into_owned()).unwrap_or_else(|| entry.name())
+        } else { entry.name() };
         let id = format!("local-{}", path.to_string_lossy());
         let current = can_pause
             && s.server_track_label.is_none()
@@ -1952,11 +1955,11 @@ pub(crate) fn device_tracks(s: &State, hover_reveal: bool) -> El {
                     )
                     .child(
                         label(
-                            format!(
-                                "{} · {:.2} MB",
-                                entry.format(),
-                                entry.bytes as f64 / 1_000_000.
-                            ),
+                            if sample {
+                                format!("{} · {}", crate::open_music::ARTIST, entry.format())
+                            } else {
+                                format!("{} · {:.2} MB", entry.format(), entry.bytes as f64 / 1_000_000.)
+                            },
                             11.,
                             520.,
                             MUTED,

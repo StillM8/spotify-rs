@@ -29,3 +29,15 @@ Battery savings in percentage points or mAh require physical-device A/B testing;
 On narrow screens, the leftmost header button toggles Library; search and Profile stay in the header, and Settings is in Profile. Home, Explore, and Catalog sit in the bottom navigation, with Orbit immediately above it during playback. Profile management and the optional share card expand on demand. The desktop Library dock and keyboard shortcuts are unchanged.
 
 Home shows the active profile's on-device track count and private, opt-in listening counts. Explore has an On device tab for imported or saved audio and a My server tab for a bounded sample of tracks returned by the connected OpenSubsonic server. A refresh or an explicit server search is available; browsing does not copy audio to the catalog. Catalog remains a separate metadata index.
+
+### Real offline samples (0.1.4)
+
+**Explore → On device → Try two Bach recordings** adds the included C-major
+Prelude and Fugue (BWV 846), performed by Kimiko Ishizaka. The preview ships
+verified CC BY 3.0 MP3 transcodes (5.8 MB total); importing needs no internet or
+account and only adds copies to the active profile after a tap. The tracks
+then appear alongside local files, not in the metadata catalog. See
+`android/OPEN-MUSIC-NOTICES.txt` for attribution, license and source links.
+The Android build verifies the pinned downloads; set `RUNE_PACK_OPEN_MUSIC=0`
+when building intentionally without media. Spotify Premium offline downloads
+are not transferable files and do not appear in Rune.

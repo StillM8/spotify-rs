@@ -86,6 +86,8 @@ pub struct State {
     pub library_drawer_open: bool,
     pub explore_server: bool,
     pub library_status: String,
+    pub open_music_import: Option<crate::open_music::Import>,
+    pub open_music_status: String,
     #[cfg(target_os = "android")]
     pub android_import: Option<crate::android_import::Import>,
     pub source: crate::server::Source,
@@ -160,6 +162,8 @@ impl State {
             library_drawer_open: false,
             explore_server: false,
             library_status: String::new(),
+            open_music_import: None,
+            open_music_status: String::new(),
             #[cfg(target_os = "android")]
             android_import: None,
             source: crate::server::Source::default(),
@@ -199,6 +203,44 @@ impl State {
         if let Some(backend) = &self.backend {
             backend.send(cmd);
         }
+    }
+
+    pub fn add_open_music(&mut self) {
+        if self.open_music_import.is_some() {
+            return;
+        }
+        let Some(root) = self.profiles.active().root().filter(|_| self.profile_persistence) else {
+            self.open_music_status = "This profile’s private storage isn’t available.".into();
+            return;
+        };
+        let profile = self.profiles.active().id.clone();
+        match crate::open_music::start(root, profile, self.worker_wake.clone()) {
+            Ok(work) => {
+                self.open_music_import = Some(work);
+                self.open_music_status = "Adding the recordings…".into();
+            }
+            Err(error) => self.open_music_status = error,
+        }
+    }
+
+    pub fn poll_open_music(&mut self) -> bool {
+        let Some(work) = self.open_music_import.as_ref() else { return false };
+        if work.profile != self.profiles.active().id {
+            self.open_music_import = None;
+            return false;
+        }
+        let reply = match work.result.try_recv() {
+            Ok(reply) => reply,
+            Err(std::sync::mpsc::TryRecvError::Empty) => return false,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => Err("The sample import stopped.".into()),
+        };
+        self.open_music_import = None;
+        self.open_music_status = match reply.and_then(|paths| self.library.add_many(paths)) {
+            Ok(0) => "These recordings are already saved.".into(),
+            Ok(_) => "Kimiko Ishizaka’s recordings are ready to play offline.".into(),
+            Err(error) => error,
+        };
+        true
     }
 
     pub fn add_local_paths(&mut self, paths: &[std::path::PathBuf]) {

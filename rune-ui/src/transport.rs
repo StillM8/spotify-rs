@@ -201,6 +201,10 @@ impl State {
                             artist.clone()
                         },
                     )
+                } else if local.path.as_deref().is_some_and(crate::open_music::is_sample)
+                    && !local.loading && local.error.is_none()
+                {
+                    (title, crate::open_music::ARTIST.into())
                 } else {
                     (title, subtitle)
                 };

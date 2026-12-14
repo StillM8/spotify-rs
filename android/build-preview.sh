@@ -32,6 +32,12 @@ target_env="${target//-/_}"
 upper="$(printf '%s' "$target_env" | tr '[:lower:]' '[:upper:]')"
 export "CC_$target_env=$compiler" "AR_$target_env=$ndk_bin/llvm-ar" "CARGO_TARGET_${upper}_LINKER=$compiler"
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$app/target}"
+if [ "${RUNE_PACK_OPEN_MUSIC:-1}" = "1" ]; then
+  export RUNE_OPEN_MUSIC_DIR="$CARGO_TARGET_DIR/open-music"
+  python3 android/prepare-open-music.py "$RUNE_OPEN_MUSIC_DIR"
+else
+  unset RUNE_OPEN_MUSIC_DIR
+fi
 cargo build --locked --target "$target" -p spotify-rune --lib \
   --config 'profile.dev.package.rune.debug-assertions=false' \
   --config 'profile.dev.package.rune.overflow-checks=false' \
@@ -62,6 +68,7 @@ kotlin_root="${KOTLIN_HOME:-$(cd "$(dirname "$(command -v kotlinc)")/.." && pwd 
 cp "$work"/dex/*.dex "$work/input/"
 cp "$RUNE_TOOLKIT/LICENSE" "$work/input/assets/notices/Rune-LICENSE.txt"
 cp "$RUNE_TOOLKIT/THIRD_PARTY_NOTICES.md" "$work/input/assets/notices/Rune-THIRD-PARTY-NOTICES.md"
+cp android/OPEN-MUSIC-NOTICES.txt "$work/input/assets/notices/OPEN-MUSIC.txt"
 "$buildtools/aapt2" compile --dir android/res -o "$work/res.zip"
 "$buildtools/aapt2" link -I "$android_jar" --manifest android/AndroidManifest.xml "$work/res.zip" -o "$work/unbound.apk"
 (cd "$work/input"; zip -q -8 "$work/unbound.apk" ./*.dex "lib/$abi/libspotify_rune.so" assets/notices/*)

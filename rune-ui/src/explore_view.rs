@@ -206,13 +206,64 @@ pub fn render(s: &State, hover_reveal: bool) -> El {
                     .h(44.),
                 ),
         );
+        let has_samples = s
+            .library
+            .entries()
+            .iter()
+            .any(|entry| crate::open_music::is_sample(&entry.path));
         if s.library.entries().is_empty() {
-            return page.child(label(
-                t("No music added yet. Add MP3 or FLAC files to play them offline.",
-                  "Aún no hay música. Añade archivos MP3 o FLAC para escucharlos sin conexión."),
+            page = page.child(label(t("No music added yet. Add MP3 or FLAC files to play offline.",
+                "Aún no hay música. Añade archivos MP3 o FLAC para escucharlos sin conexión."),
                 13., 530., MUTED).wrap());
+        } else {
+            page = page.child(device_tracks(s, hover_reveal));
         }
-        return page.child(device_tracks(s, hover_reveal));
+        if crate::open_music::available() && !has_samples {
+            page = page.child(
+                row().child(
+                    button(
+                        "open-music-add",
+                        if s.open_music_import.is_some() {
+                            t("Adding recordings…", "Añadiendo grabaciones…")
+                        } else {
+                            t("Try two Bach recordings", "Probar dos piezas de Bach")
+                        },
+                        false,
+                        State::add_open_music,
+                    )
+                    .h(44.),
+                ),
+            );
+        }
+        if !s.open_music_status.is_empty() {
+            page = page.child(label(&s.open_music_status, 12., 555., MUTED).wrap());
+        }
+        if has_samples || crate::open_music::available() {
+            page = page.child(
+                row().child(
+                    button(
+                        "open-music-credits",
+                        t("Kimiko Ishizaka · CC BY 3.0", "Kimiko Ishizaka · CC BY 3.0"),
+                        false,
+                        |_| {},
+                    )
+                    .h(44.)
+                    .on_press(|s: &mut State, tx: &mut rune::Tx| {
+                        if tx
+                            .open_url_then(crate::open_music::LICENSE_URL, |s: &mut State, r, _| {
+                                if r.is_err() {
+                                    s.open_music_status = crate::open_music::LICENSE_URL.into();
+                                }
+                            })
+                            .is_err()
+                        {
+                            s.open_music_status = crate::open_music::LICENSE_URL.into();
+                        }
+                    }),
+                ),
+            );
+        }
+        return page;
     }
     if !s.source.connected {
         let message = if s.source.address.text.trim().is_empty() {

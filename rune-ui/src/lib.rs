@@ -20,6 +20,7 @@ mod local_cover;
 mod model;
 mod motion;
 mod navigation;
+mod open_music;
 mod playlist_share;
 mod preferences;
 mod profile_card;
@@ -74,7 +75,10 @@ pub fn start() {
             }
         }),
         poll: Some(|s, now, tx: &mut Tx| {
-            let mut changed = s.receive() | s.local_audio.poll() | s.poll_source();
+            let mut changed = s.receive() | s.local_audio.poll() | s.poll_source() | s.poll_open_music();
+            if s.open_music_import.is_some() {
+                tx.wake_after(Duration::from_millis(100));
+            }
             #[cfg(target_os = "android")]
             {
                 changed |= android_import::poll(s);

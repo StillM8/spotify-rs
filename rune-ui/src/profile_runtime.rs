@@ -96,6 +96,8 @@ impl State {
     }
 
     fn load_selected_profile(&mut self) {
+        self.open_music_import = None;
+        self.open_music_status.clear();
         if let Some(root) = self.profile_root() {
             let legacy = self.profiles.active().id == "default";
             let scoped = self.spotify_root();

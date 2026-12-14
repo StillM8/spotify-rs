@@ -472,6 +472,7 @@ impl State {
                 .server_track_label
                 .as_ref()
                 .map(|(_, artist)| artist.as_str()))
+            .or_else(|| crate::open_music::is_sample(path).then_some(crate::open_music::ARTIST))
             .unwrap_or_default()
             .to_owned();
         let fallback;
