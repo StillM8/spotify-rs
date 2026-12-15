@@ -99,6 +99,7 @@ impl State {
         self.spotify_shelf = crate::spotify_shelf::Shelf::initial();
         self.open_music_import = None;
         self.open_music_status.clear();
+        self.load_playback_bookmarks();
         if let Some(root) = self.profile_root() {
             self.spotify_shelf.restore_client(&root);
             let legacy = self.profiles.active().id == "default";

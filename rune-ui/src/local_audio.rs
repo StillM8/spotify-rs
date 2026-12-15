@@ -8,6 +8,7 @@ mod local_gapless;
 #[cfg(target_os = "android")]
 use crate::android_output::Output as OutputStream;
 use crate::{
+    playback_bookmarks::TrackKey,
     queue_order::{Direction, Plan, Selection},
     queue_session::QueueSession,
     replay_gain::{self, Mode, Tags},
@@ -45,6 +46,7 @@ pub struct AudioSnapshot {
     pub playing: bool,
     pub loading: bool,
     pub seekable: bool,
+    pub(crate) bookmark_key: Option<TrackKey>,
     pub(crate) sequence: u64,
     pub(crate) occurrence: Option<Selection>,
     pub(crate) crossfading: bool,
@@ -63,6 +65,8 @@ pub struct LocalAudio {
     queue_owned: bool,
     confirmed_queue: Option<Arc<QueueSession>>,
     sent_queue_modes: Option<(bool, QueueModes)>,
+    bookmark_request_id: u64,
+    bookmark_result: Option<(u64, Receiver<Result<(), String>>)>,
     gapless_enabled: bool,
     handoff_epoch: Arc<AtomicU64>,
     requested_revision: Arc<AtomicU64>,
@@ -140,6 +144,7 @@ pub(crate) enum Command {
     #[cfg(target_os = "android")]
     Stop,
     Seek((u64, u64), Duration),
+    SeekBookmark((u64, u64), TrackKey, Duration, Sender<Result<(), String>>),
     SeekRelative((u64, u64), i32),
 }
 
@@ -330,6 +335,7 @@ impl LocalAudio {
             self.confirmed_queue = None;
             self.sent_queue_modes = None;
             self.snapshot.occurrence = None;
+            self.snapshot.bookmark_key = None;
             self.send(Command::StopGeneration(self.file_revision));
         }
     }
@@ -338,6 +344,42 @@ impl LocalAudio {
         if self.snapshot.seekable {
             self.send(Command::Seek(self.track_key(), position));
         }
+    }
+
+    /// The caller polls for explicit decoder acknowledgment. This entry
+    /// point never asks Android to resume a paused output to execute a seek.
+    pub(crate) fn seek_bookmark(&mut self, identity: &TrackKey, position: Duration) -> Option<u64> {
+        if self.worker.is_none()
+            || self.snapshot.loading
+            || !self.snapshot.seekable
+            || self.snapshot.bookmark_key.as_ref() != Some(identity)
+            || self.bookmark_result.is_some()
+        {
+            return None;
+        }
+        self.bookmark_request_id = self.bookmark_request_id.wrapping_add(1);
+        let id = self.bookmark_request_id;
+        let (send, receive) = mpsc::channel();
+        self.bookmark_result = Some((id, receive));
+        self.send(Command::SeekBookmark(
+            self.track_key(),
+            identity.clone(),
+            position,
+            send,
+        ));
+        Some(id)
+    }
+
+    pub(crate) fn take_bookmark_seek_result(&mut self) -> Option<(u64, Result<(), String>)> {
+        let (id, result) = self.bookmark_result.as_ref()?;
+        let result = match result.try_recv() {
+            Ok(value) => value,
+            Err(mpsc::TryRecvError::Empty) => return None,
+            Err(mpsc::TryRecvError::Disconnected) => Err("The bookmark jump was cancelled.".into()),
+        };
+        let id = *id;
+        self.bookmark_result = None;
+        Some((id, result))
     }
 
     pub fn seek_relative(&mut self, offset_ms: i32) {
@@ -414,6 +456,7 @@ impl LocalAudio {
                 | Command::StopGeneration(..)
                 | Command::Seek(..)
                 | Command::SeekRelative(..)
+                | Command::SeekBookmark(..)
         ) {
             let epoch = self
                 .handoff_epoch
@@ -479,6 +522,7 @@ impl LocalAudio {
         self.snapshot.loading = false;
         self.snapshot.playing = false;
         self.snapshot.seekable = false;
+        self.snapshot.bookmark_key = None;
         self.snapshot.ended = false;
         self.snapshot.error = Some(error);
     }
@@ -608,6 +652,7 @@ impl<S: Source> Source for TrackGain<S> {
 struct Prepared {
     source: Decoder<BufReader<File>>,
     replay_factors: ReplayFactors,
+    fixed_replay_gain: Option<f32>,
     info: AudioSnapshot,
     offset: Duration,
 }
@@ -617,6 +662,7 @@ struct Deck {
     info: AudioSnapshot,
     offset: Duration,
     gapless: Option<Arc<local_gapless::Segment>>,
+    replay_gain: f32,
 }
 
 impl Deck {
@@ -730,6 +776,17 @@ fn prepare(path: PathBuf, origin: FileOrigin) -> Result<Prepared, String> {
         return Err("Choose a regular MP3 or FLAC file.".into());
     }
     let mut file = File::open(&path).map_err(|e| format!("Couldn’t open the file: {e}"))?;
+    let opened = file
+        .metadata()
+        .map_err(|e| format!("Couldn’t read the open file: {e}"))?;
+    if !opened.is_file() {
+        return Err("Choose a regular MP3 or FLAC file.".into());
+    }
+    let bookmark_key = if origin == FileOrigin::OnDevice {
+        TrackKey::from_open_file(&path, &opened).ok()
+    } else {
+        None
+    };
     let replay_factors = if format == "FLAC" && origin == FileOrigin::OnDevice {
         ReplayFactors::from_file(&mut file)
     } else {
@@ -738,7 +795,8 @@ fn prepare(path: PathBuf, origin: FileOrigin) -> Result<Prepared, String> {
     let source = Decoder::try_from(file).map_err(|e| format!("Couldn’t decode the file: {e}"))?;
     let mut info = initial_snapshot(path);
     info.format = format.into();
-    info.bytes = metadata.len();
+    info.bytes = opened.len();
+    info.bookmark_key = bookmark_key;
     info.sample_rate = source.sample_rate();
     info.channels = source.channels();
     info.duration = source.total_duration();
@@ -746,6 +804,7 @@ fn prepare(path: PathBuf, origin: FileOrigin) -> Result<Prepared, String> {
         info,
         source,
         replay_factors,
+        fixed_replay_gain: None,
         offset: Duration::ZERO,
     })
 }
@@ -784,8 +843,12 @@ impl Engine {
         sink.pause();
         sink.set_volume(gain);
         let mut info = p.info;
+        let replay_gain = p
+            .fixed_replay_gain
+            .unwrap_or_else(|| self.replay_gain.factor(p.replay_factors));
         if let Some(segment) = &gapless {
             info.duration = Some(segment.duration());
+            info.bookmark_key = segment.bookmark_key().cloned();
             let continuous = local_gapless::Continuous::new(
                 Arc::clone(segment),
                 p.offset,
@@ -797,7 +860,7 @@ impl Engine {
             let is_flac = info.format == "FLAC";
             let normalized = TrackGain {
                 source: p.source,
-                factor: self.replay_gain.factor(p.replay_factors),
+                factor: replay_gain,
             };
             sink.append(Equalized::new(normalized, eq.clone(), is_flac));
         }
@@ -806,6 +869,7 @@ impl Engine {
             info,
             offset: p.offset,
             gapless,
+            replay_gain,
         })
     }
 
@@ -1459,6 +1523,10 @@ impl Engine {
         }
         deck.info = pending.info;
         deck.info.duration = deck.gapless.as_ref().map(|segment| segment.duration());
+        deck.info.bookmark_key = deck
+            .gapless
+            .as_ref()
+            .and_then(|segment| segment.bookmark_key().cloned());
         let playing = self.snap.playing;
         self.activate(deck, self.snap.sequence.wrapping_add(1), playing);
         self.apply_queue_plan();
@@ -1501,6 +1569,7 @@ impl Engine {
         self.active = None;
         self.snap.playing = false;
         self.snap.seekable = false;
+        self.snap.bookmark_key = None;
         self.snap.ended = true;
         self.snap.crossfading = false;
         self.prefetch();
@@ -1645,6 +1714,81 @@ impl Engine {
         }
     }
 
+    fn seek_bookmark(
+        &mut self,
+        key: (u64, u64),
+        identity: &TrackKey,
+        target: Duration,
+        eq: &EqControl,
+    ) -> Result<(), String> {
+        let same_occurrence = |this: &Self| {
+            this.key() == key
+                && this.revision == this.requested_revision.load(Ordering::Acquire)
+                && this.plan_epoch == this.handoff_epoch.load(Ordering::Acquire)
+                && this.snap.seekable
+                && this.snap.bookmark_key.as_ref() == Some(identity)
+        };
+        if !same_occurrence(self) {
+            return Err("This track is no longer active.".into());
+        }
+        let path = self
+            .snap
+            .path
+            .clone()
+            .ok_or("This track is no longer available.")?;
+        let mut candidate = prepare(path.clone(), FileOrigin::OnDevice)?;
+        if candidate.info.bookmark_key.as_ref() != Some(identity) {
+            return Err("The local file changed since this bookmark was saved.".into());
+        }
+        let Some(active) = &self.active else {
+            return Err("This track is no longer active.".into());
+        };
+        let gapless = active.gapless.as_ref().map(|segment| segment.restart());
+        let duration = gapless
+            .as_ref()
+            .map(|segment| segment.duration())
+            .or(candidate.info.duration);
+        if duration.is_some_and(|duration| target >= duration) {
+            return Err("This bookmark is outside the track duration.".into());
+        }
+        if gapless.is_none() {
+            // Seek on the decoder itself. A suspended Android device never
+            // wakes for feedback; continuous decks instead index their PCM.
+            candidate
+                .source
+                .try_seek(target)
+                .map_err(|e| format!("Couldn’t jump to this bookmark: {e}"))?;
+            candidate.fixed_replay_gain = Some(active.replay_gain);
+        }
+        if TrackKey::identify(&path).ok().as_ref() != Some(identity) {
+            return Err("The local file changed during this bookmark jump.".into());
+        }
+        candidate.offset = target;
+        candidate.info.occurrence = self.snap.occurrence;
+        let deck = self.deck_with_pcm(candidate, eq, 1., gapless)?;
+        if !same_occurrence(self) {
+            return Err("This track is no longer active.".into());
+        }
+        self.discard_gapless();
+        self.cancel_blend(true);
+        let legacy_prepared = if self.queue.is_none() {
+            self.prepared.take()
+        } else {
+            None
+        };
+        self.activate(deck, key.1, self.snap.playing);
+        if self.queue.is_some() {
+            self.apply_queue_plan();
+        } else {
+            self.prepared = legacy_prepared;
+        }
+        self.suppress_fade = self
+            .snap
+            .duration
+            .is_some_and(|end| end.saturating_sub(target) <= self.fade_for);
+        Ok(())
+    }
+
     fn stop(&mut self) {
         self.opening = None;
         self.retire_active_pcm();
@@ -1662,6 +1806,7 @@ impl Engine {
         self.stream = None;
         self.keep_pcm_off_callback();
         self.snap.occurrence = None;
+        self.snap.bookmark_key = None;
         self.snap.loading = false;
         self.snap.position = Duration::ZERO;
         self.snap.playing = false;
@@ -1860,7 +2005,10 @@ fn audio_worker(
         #[cfg(target_os = "android")]
         let explicit_seek = matches!(
             command,
-            Ok(Command::Seek(..) | Command::SeekCurrent(..) | Command::SeekRelative(..))
+            Ok(Command::Seek(..)
+                | Command::SeekCurrent(..)
+                | Command::SeekRelative(..)
+                | Command::SeekBookmark(..))
         );
         #[cfg(target_os = "android")]
         let command = match command {
@@ -1903,6 +2051,7 @@ fn audio_worker(
             }
             other => other,
         };
+        let mut bookmark_ack = None;
         match command {
             #[cfg(target_os = "android")]
             Ok(Command::Retire) => {
@@ -1950,6 +2099,10 @@ fn audio_worker(
             #[cfg(target_os = "android")]
             Ok(Command::Stop) => e.stop(),
             Ok(Command::Seek(key, target)) => e.seek(key, target),
+            Ok(Command::SeekBookmark(key, identity, target, reply)) => {
+                let result = e.seek_bookmark(key, &identity, target, &eq);
+                bookmark_ack = Some((reply, result));
+            }
             Ok(Command::SeekRelative(key, delta)) => {
                 let current = e.active.as_ref().map(Deck::position).unwrap_or_default();
                 let offset = Duration::from_millis(u64::from(delta.unsigned_abs()));
@@ -2025,6 +2178,15 @@ fn audio_worker(
             if updates.send(update).is_err() {
                 e.stop();
                 return;
+            }
+        }
+        if let Some((reply, result)) = bookmark_ack {
+            let _ = reply.send(result);
+            #[cfg(target_os = "android")]
+            if crate::android_playback::visible()
+                && let Some(wake) = &wake
+            {
+                wake();
             }
         }
     }
@@ -2145,6 +2307,54 @@ mod tests {
             }
             assert!(std::time::Instant::now() < end, "{snap:?}");
             thread::sleep(Duration::from_millis(3));
+        }
+    }
+
+    #[test]
+    #[ignore = "requires generated FLAC and VBR MP3 files and a local audio device"]
+    fn bookmark_jump_acknowledges_a_paused_exact_file_and_rejects_replacement() {
+        for env in ["RUNE_TEST_FLAC", "RUNE_TEST_MP3"] {
+            let fixture = PathBuf::from(std::env::var_os(env).unwrap());
+            let temp = tempfile::tempdir().unwrap();
+            let path = temp.path().join(fixture.file_name().unwrap());
+            fs::copy(&fixture, &path).unwrap();
+            let mut audio = LocalAudio::default();
+            let queue =
+                QueueSession::new(vec![path.clone(), path.clone()], Some(1), false, 17).unwrap();
+            audio.open_queue(queue, true);
+            spin(&mut audio, |s| s.seekable && !s.playing);
+            let identity = audio.snapshot().bookmark_key.clone().unwrap();
+            let target = Duration::from_millis(620);
+            let first = audio.seek_bookmark(&identity, target).unwrap();
+            fn await_ack(audio: &mut LocalAudio, expected: u64) -> Result<(), String> {
+                let until = std::time::Instant::now() + Duration::from_secs(4);
+                loop {
+                    audio.poll();
+                    if let Some((id, result)) = audio.take_bookmark_seek_result() {
+                        assert_eq!(id, expected);
+                        return result;
+                    }
+                    assert!(std::time::Instant::now() < until);
+                    thread::sleep(Duration::from_millis(5));
+                }
+            }
+            await_ack(&mut audio, first).unwrap();
+            assert!(!audio.snapshot().playing);
+            assert_eq!(audio.snapshot().position, target);
+            assert_eq!(audio.snapshot().occurrence.unwrap().slot, 1);
+            // Replace the pathname, but retain the still-open old file.
+            let replacement = temp.path().join("replacement-audio");
+            fs::copy(&fixture, &replacement).unwrap();
+            #[cfg(windows)]
+            fs::remove_file(&path).unwrap();
+            fs::rename(&replacement, &path).unwrap();
+            let second = audio
+                .seek_bookmark(&identity, Duration::from_millis(300))
+                .unwrap();
+            assert!(await_ack(&mut audio, second).is_err());
+            assert!(!audio.snapshot().playing);
+            assert_eq!(audio.snapshot().position, target);
+            assert_eq!(audio.snapshot().occurrence.unwrap().slot, 1);
         }
     }
 

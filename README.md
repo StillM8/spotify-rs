@@ -57,6 +57,8 @@ and Reduce Transparency are respected. Local next/previous and shuffle use your 
 library. In **Settings → Playback → Track transitions**, choose **Gapless** for compatible local
 FLAC pairs, **Crossfade** for an adjustable blend, or **Standard** for ordinary transitions.
 **Volume normalization** in the same Playback tab can use existing ReplayGain tags on local FLACs.
+**Bookmark here** saves a timestamp in a seekable local MP3 or FLAC. **Saved moments** opens,
+renames, or removes bookmarks for the current track and profile. A jump does not resume a paused track.
 Buffered server tracks can be played, paused and seeked, but do not have a server queue.
 
 Use **Ctrl** on Windows/Linux and **Command** on macOS:

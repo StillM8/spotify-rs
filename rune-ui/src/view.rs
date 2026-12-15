@@ -1,4 +1,5 @@
 use crate::backend::Cmd;
+use crate::bookmark_view;
 use crate::model::{PlaylistView, TrackView};
 use crate::motion;
 use crate::row_actions as actions;
@@ -259,6 +260,11 @@ pub fn render(s: &State, cx: &mut Cx<State>) -> El {
     let reduce_glass = cx.system_reduced_transparency();
     let info = s.transport_info();
     let show_player = (!phone || !keyboard_visible) && info.source != "idle";
+    let bookmark_space = if show_player && s.bookmark_available() {
+        bookmark_view::QUICK_HEIGHT
+    } else {
+        0.
+    };
     let offline_page = matches!(
         s.page,
         Page::Explore | Page::SpotifyLibrary | Page::Search | Page::Local | Page::Sources | Page::Catalog | Page::Profile | Page::Settings
@@ -330,11 +336,11 @@ pub fn render(s: &State, cx: &mut Cx<State>) -> El {
     }
     if phone_tabs {
         if show_player {
-            page = page.child(el().h(if info.source == "server" { 124. } else { 64. }).shrink_by(0.));
+            page = page.child(el().h(if info.source == "server" { 124. } else { 64. + bookmark_space }).shrink_by(0.));
         }
         page = page.child(nav::phone_tabs(s));
     } else if show_player {
-        page = page.pb(if info.source == "server" { 139. } else if compact { 96. } else { 102. });
+        page = page.pb((if info.source == "server" { 139. } else if compact { 96. } else { 102. }) + bookmark_space);
     }
     let page = overlays(s, &info, page, width, height, inset, reduce_glass, docked, show_player, phone_tabs);
     #[cfg(target_os = "android")]
@@ -1050,7 +1056,7 @@ fn keys_trigger(key: &str) -> El {
     .help("Keyboard shortcuts")
 }
 
-fn smoky_glass(panel: El, radius: f32, solid: bool) -> El {
+pub(crate) fn smoky_glass(panel: El, radius: f32, solid: bool) -> El {
     let panel = panel
         .radius(radius)
         .fill(c(0x221a1d).alpha(if solid { 1. } else { 0.92 }))
@@ -1107,6 +1113,7 @@ fn overlays(
                 }
                 false
             });
+    let mut orbit_anchor = None;
     if show_player {
         let base = if phone_tabs { inset + crate::navigation::PHONE_TABS_HEIGHT + 7. } else { 17. };
         let stream = s.server_stream_ui();
@@ -1116,9 +1123,13 @@ fn overlays(
         } else {
             let w = (if s.island_open { 536_f32 } else { 464. })
                 .min(width - if phone_tabs { inset * 2. } else { 32. });
-            let h = if s.island_open {
+            let mut h = if s.island_open {
                 if info.source == "spotify" { 216. } else { 176. }
             } else { 68. };
+            if s.bookmark_available() {
+                h += bookmark_view::QUICK_HEIGHT;
+            }
+            orbit_anchor = Some((w, (height - h - base).max(0.)));
             (w, h, orbit_island(s, info, w, h, solid))
         };
         root = root.child(
@@ -1141,6 +1152,14 @@ fn overlays(
         root = root.child(el().key("local-queue-backdrop").w_full().h_full()
             .absolute(0., 0.).fill(c(BG).alpha(0.52))
             .on_press(|s: &mut State| s.queue_panel_open = false).raise()).child(panel);
+    }
+    if let Some((backdrop, panel)) = bookmark_view::overlay(
+        s, info, width, height, inset, solid, orbit_anchor,
+    ) {
+        if let Some(backdrop) = backdrop {
+            root = root.child(backdrop);
+        }
+        root = root.child(panel);
     }
     root
 }
@@ -1430,26 +1449,25 @@ fn orbit_island(s: &State, info: &TransportInfo, width: f32, height: f32, solid:
                 false,
                 |s| s.shortcuts_open = !s.shortcuts_open,
             ));
+        let mut seek = slider(
+            s,
+            "orbit-seek",
+            "Playback position",
+            info.position_ms,
+            if info.can_seek { info.duration_ms } else { 0 },
+            5000,
+            |s, value| { s.apply_transport(Playback::Seek(value)); },
+        ).grow(1.).min_w(0.);
+        if s.bookmark_available() && info.can_seek {
+            // Orbit sides are 16 each, timestamps 38 each, and two timeline gaps of 7.
+            seek = seek.child(bookmark_view::notches(s, info.duration_ms, (width - 122.).max(1.)));
+        }
         let timeline = row()
             .w_full()
             .center_y()
             .gap(7.)
             .child(label(duration(info.position_ms), 10., 640., MUTED).font_features([(*b"tnum", 1)]).w(38.))
-            .child(
-                slider(
-                    s,
-                    "orbit-seek",
-                    "Playback position",
-                    info.position_ms,
-                    if info.can_seek { info.duration_ms } else { 0 },
-                    5000,
-                    |s, value| {
-                        s.apply_transport(Playback::Seek(value));
-                    },
-                )
-                .grow(1.)
-                .min_w(0.),
-            )
+            .child(seek)
             .child(label(duration(info.duration_ms), 10., 640., MUTED).font_features([(*b"tnum", 1)]).w(38.));
         let mut details = col()
             .key("orbit-details")
@@ -1493,6 +1511,9 @@ fn orbit_island(s: &State, info: &TransportInfo, width: f32, height: f32, solid:
                 .transition_motion(motion::fade(0.19), Anim::INSTANT)
                 .enter_delay(0.05),
         );
+    }
+    if s.bookmark_available() {
+        panel = panel.child(bookmark_view::quick_actions(s));
     }
     smoky_glass(panel, if expanded { 26. } else { 34. }, solid)
 }

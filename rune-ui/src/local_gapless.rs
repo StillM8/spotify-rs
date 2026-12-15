@@ -1,6 +1,7 @@
 //! Same-format local FLAC handoff through one Rodio source. Disk/decoder work
 //! is off the mixer callback; the source moves between immutable PCM segments.
 use super::{ReplayControl, ReplayFactors, apply_replay_gain};
+use crate::playback_bookmarks::TrackKey;
 use rodio::{Decoder, Source, source::SeekError};
 use std::{
     fs::File,
@@ -8,7 +9,7 @@ use std::{
     path::Path,
     sync::{
         Arc, OnceLock,
-        atomic::{AtomicU8, AtomicU64, AtomicUsize, Ordering},
+        atomic::{AtomicU8, AtomicU32, AtomicU64, AtomicUsize, Ordering},
     },
     time::{Duration, Instant},
 };
@@ -40,8 +41,10 @@ struct Link {
 }
 
 pub(super) struct Segment {
-    samples: Samples,
+    samples: Arc<Samples>,
     replay_factors: ReplayFactors,
+    bookmark_key: Option<TrackKey>,
+    played_gain: AtomicU32,
     len: usize,
     pub rate: u32,
     pub channels: u16,
@@ -53,6 +56,34 @@ pub(super) struct Segment {
 }
 
 impl Segment {
+    pub fn bookmark_key(&self) -> Option<&TrackKey> {
+        self.bookmark_key.as_ref()
+    }
+
+    fn played_gain(&self) -> Option<f32> {
+        // Valid metadata gains are strictly positive; zero means the first
+        // sample has not yet latched the mode for this occurrence.
+        let bits = self.played_gain.load(Ordering::Acquire);
+        (bits != 0).then(|| f32::from_bits(bits))
+    }
+
+    /// Seek within already decoded audio without copying the PCM or sharing
+    /// the old handoff's cursor, successor, or cancellation decision.
+    pub fn restart(&self) -> Arc<Self> {
+        Arc::new(Self {
+            samples: Arc::clone(&self.samples),
+            replay_factors: self.replay_factors,
+            bookmark_key: self.bookmark_key.clone(),
+            played_gain: AtomicU32::new(self.played_gain.load(Ordering::Acquire)),
+            len: self.len,
+            rate: self.rate,
+            channels: self.channels,
+            cursor: AtomicUsize::new(0),
+            claim: AtomicU8::new(UNARMED),
+            next: OnceLock::new(),
+        })
+    }
+
     pub fn duration(&self) -> Duration {
         self.position_for(self.len)
     }
@@ -105,10 +136,13 @@ pub(super) fn prepare(
     if !path.metadata().ok()?.is_file() || epoch.load(Ordering::Acquire) != expected {
         return None;
     }
-    let mut file = File::open(path).ok()?;
-    if !file.metadata().ok()?.is_file() {
+    let canonical_path = path.canonicalize().ok()?;
+    let mut file = File::open(&canonical_path).ok()?;
+    let opened = file.metadata().ok()?;
+    if !opened.is_file() {
         return None;
     }
+    let bookmark_key = TrackKey::from_open_file(&canonical_path, &opened).ok();
     let mut header = [0; 42];
     file.read_exact(&mut header).ok()?;
     if &header[..4] != b"fLaC" || header[4] & 0x7f != 0 || header[5..8] != [0, 0, 34] {
@@ -162,8 +196,10 @@ pub(super) fn prepare(
         return None;
     }
     Some(Arc::new(Segment {
-        samples,
+        samples: Arc::new(samples),
         replay_factors,
+        bookmark_key,
+        played_gain: AtomicU32::new(0),
         len,
         rate,
         channels,
@@ -230,11 +266,18 @@ impl Iterator for Continuous {
             }
         }
         let sample = self.segment.samples.get(self.index)?;
+        let gain = *self.gain.get_or_insert_with(|| {
+            let gain = self
+                .segment
+                .played_gain()
+                .unwrap_or_else(|| self.replay_gain.factor(self.segment.replay_factors));
+            self.segment
+                .played_gain
+                .store(gain.to_bits(), Ordering::Release);
+            gain
+        });
         self.index += 1;
         self.segment.cursor.store(self.index, Ordering::Release);
-        let gain = *self
-            .gain
-            .get_or_insert_with(|| self.replay_gain.factor(self.segment.replay_factors));
         Some(apply_replay_gain(sample, gain))
     }
 }
@@ -266,8 +309,10 @@ mod tests {
     fn segment(samples: Vec<i16>, channels: u16) -> Arc<Segment> {
         Arc::new(Segment {
             len: samples.len(),
-            samples: Samples::S16(samples),
+            samples: Arc::new(Samples::S16(samples)),
             replay_factors: ReplayFactors::default(),
+            bookmark_key: None,
+            played_gain: AtomicU32::new(0),
             rate: 48_000,
             channels,
             cursor: AtomicUsize::new(0),
@@ -318,6 +363,42 @@ mod tests {
         assert_eq!(source.next(), Some(pcm(4)));
         assert!(b.cancel_or_claimed());
         assert!(b.started());
+    }
+
+    #[test]
+    fn restart_shares_pcm_not_links_and_keeps_only_a_latched_gain() {
+        use crate::replay_gain::Mode;
+        let mut original = segment(vec![1000, 2000, 4000], 1);
+        Arc::get_mut(&mut original).unwrap().replay_factors = ReplayFactors {
+            track: 0.5,
+            album: 0.25,
+        };
+        assert!(original.link(segment(vec![9999], 1), 1));
+        let cold = original.restart();
+        assert!(Arc::ptr_eq(&cold.samples, &original.samples));
+        assert!(!cold.occupied());
+        assert!(cold.played_gain().is_none());
+
+        let ctl = ReplayControl::default();
+        let epoch = Arc::new(AtomicU64::new(1));
+        ctl.set(Mode::Track);
+        let mut before =
+            Continuous::new(original.clone(), Duration::ZERO, epoch.clone(), ctl.clone());
+        assert_eq!(before.next(), Some(pcm(500)));
+        let restarted = original.restart();
+        assert_eq!(restarted.played_gain(), Some(0.5));
+        assert!(!restarted.occupied());
+        ctl.set(Mode::Album);
+        let after = Continuous::new(
+            restarted.clone(),
+            Duration::from_nanos(21_000),
+            epoch.clone(),
+            ctl.clone(),
+        );
+        assert!(restarted.link(segment(vec![1234], 1), 1));
+        assert_eq!(after.collect::<Vec<_>>(), [1000, 2000, 1234].map(pcm));
+        let mut cold_start = Continuous::new(cold, Duration::ZERO, epoch, ctl);
+        assert_eq!(cold_start.next(), Some(pcm(250)));
     }
 
     #[test]

@@ -54,7 +54,17 @@ Settings → Playback → Volume normalization offers Off, Track, and Album by p
 - [x] Test narrow Settings layout and keyboard activation, legacy settings migration, persistence, and existing transition controls.
 - [ ] Android and other outputs: verify a real signed build on each platform, particularly screen-off and a low-power path; do not infer runtime or battery behavior from shared source.
 
-## 6. Official Spotify controls, independent of Sillypee's audio engine
+## 6. Playback bookmarks
+
+Use the same shared player controls on desktop and Android. Save in one tap, display a timeline
+notch and list named timestamps. Restrict the feature to seekable on-device MP3/FLAC. Keep bookmarks
+private to the profile and exact file, and do not start paused playback when jumping.
+
+- [x] Through the native Linux player, saved, renamed and reopened bookmarks. A jump in a paused FLAC or variable-rate MP3 kept playback paused, and the correct decoded markers followed explicit Play. See the [native acceptance gate](../qa/streaming/README.md#native-local-playback-bookmarks).
+- [x] Verified separate same-title files, profile isolation for the same file, file replacement rejection, and the 390×844 native layout. Keyboard dismissal and removal confirmation were exercised separately.
+- [ ] Verify the same behavior on a signed Android build and real phone.
+
+## 7. Official Spotify controls, independent of Sillypee's audio engine
 
 Current behavior: the personal Spotify Library shelf uses Spotify sign-in and sends playback to Spotify. There is no App Remote control yet.
 

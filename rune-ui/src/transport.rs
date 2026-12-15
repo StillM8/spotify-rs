@@ -193,6 +193,12 @@ impl State {
         }
     }
 
+    pub(crate) fn is_on_device_route(&self) -> bool {
+        self.active_route() == Route::Local
+            && self.server_track_label.is_none()
+            && self.server_stream_ui().is_none()
+    }
+
     pub fn transport_info(&self) -> TransportInfo {
         if let Some(stream) = self.server_stream_ui() {
             return TransportInfo {

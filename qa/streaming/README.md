@@ -179,3 +179,33 @@ done
 The fixtures test unchanged output with Off and absent tags; Track equalizes two different original levels, while Album preserves their 4:1 ratio using shared tags. The negative controls cover missing peak metadata, peak-limited gain, and album gain without a usable album peak. The Gapless case checks exact positions and independently normalized samples at a same-format boundary; Crossfade tests actual simultaneous two-tone overlap. These are software-output checks, not perceptual listening, external-DAC, or physical Android tests. The [FLAC format](https://www.rfc-editor.org/rfc/rfc9639.html#section-8.6) defines Vorbis comment framing; [Xiph’s ReplayGain options](https://www.xiph.org/flac/documentation_tools_flac.html) explain peak-based adjustment. Sillypee's +12 dB boost cap is a player policy, not a FLAC-format limit.
 
 Native Linux executable SHA-256: `f4c31300533948df45d31abf9e8b71145ca1ce6b36085410849fc2f1fc6d69e7`. Off matched 394,016 authored samples. Track mode matched fixture peaks of 4,000 and 16,000 to 8,000 and 8,001. Album retained their 4:1 contrast. Untagged and positive-without-peak fixtures stayed unchanged; a file with a reported 0.90 peak limited a boost to ×1.111. The Gapless splice added or removed zero frames and all 112,491 adjusted samples matched within 1 LSB. Crossfade had 45 simultaneous-tone windows. The default Rust suite passed 153 tests (20 optional cases ignored). Android worker branches type-checked with stubs; no APK, device, or battery test.
+
+## Native local playback bookmarks
+
+This Linux gate uses generated FLAC and VBR MP3 with different audible markers before and after
+the bookmark, including a second file with the same basename but different audio. No personal
+recording, real account or server is used. Use a desktop build with the Rune inspector, FFmpeg and
+ALSA. The app reads isolated profile data and writes only disposable fixture bookmarks:
+
+```sh
+python3 qa/streaming/bookmark-acceptance.py --app target/debug/spotify-rune --codec flac
+python3 qa/streaming/bookmark-acceptance.py --app target/debug/spotify-rune --codec mp3
+python3 qa/streaming/bookmark-acceptance.py --app target/debug/spotify-rune --codec flac --size 390x844
+```
+
+The gate uses the actual Bookmark here and Saved moments controls, renames a bookmark, restarts
+the app, and checks profile isolation using the same file in different profiles. It checks that
+a jump in paused state does not start audio, and then listens in 50 ms PCM analysis windows for
+the expected resumed markers after explicit Play. The marker-derived seek tolerance is 250 ms,
+not a claim of sample-exact MP3 seeking. The narrow desktop window checks the phone layout, not
+Android runtime, hardware audio, or screen-off playback.
+
+Native executable SHA-256: `577c686706e289a3a2613f38e80dc9946d483df654e47718b08010411c4da0de`.
+The estimated resume positions were 29 ms from the FLAC desktop bookmark, 22 ms from the VBR
+MP3 desktop bookmark (tone correlation), and 28 ms from the FLAC bookmark at 390×844. These
+estimates use 50 ms analysis windows. The second recording with the same basename never supplied the
+resumed marker, and playback did not produce a fixture tone before explicit Play. Separately,
+the real native UI retained the row on Cancel, deleted it on Confirm, restored focus after Escape,
+and accepted a drag through a timeline notch at both widths. The Rust suite passed 159 tests
+(21 optional tests ignored); the previous ReplayGain + Gapless PCM regression also passed.
+Android worker branches type-checked with stubs, not on a real Android build or device.

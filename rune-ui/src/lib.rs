@@ -5,6 +5,8 @@ mod android_playback;
 #[cfg(target_os = "android")]
 mod android_output;
 mod backend;
+mod bookmark_runtime;
+mod bookmark_view;
 mod catalog;
 mod catalog_links;
 mod catalog_view;
@@ -22,6 +24,7 @@ mod model;
 mod motion;
 mod navigation;
 mod open_music;
+mod playback_bookmarks;
 mod playlist_share;
 mod preferences;
 mod profile_card;
@@ -104,6 +107,10 @@ pub fn start() {
                 }
             }
             changed |= s.poll_transport();
+            changed |= s.poll_bookmarks();
+            if let Some(delay) = s.bookmark_poll_after() {
+                tx.wake_after(delay);
+            }
             changed |= s.checkpoint_local_queue(false);
             #[cfg(not(target_os = "android"))]
             {
@@ -336,6 +343,9 @@ fn initial_state() -> State {
 
 fn window_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
     if event.key == Key::Escape {
+        if bookmark_view::dismiss(s, tx) {
+            return true;
+        }
         if s.row_menu.take().is_some() {
             return true;
         }

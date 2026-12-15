@@ -76,6 +76,19 @@ In **Settings → Playback → Volume normalization**, pick **Off** (the default
 
 Sillypee reads existing ReplayGain tags in local FLAC files without analyzing audio or writing back to them. If there is no usable gain, playback stays unchanged. Boosts are capped at +12 dB and may be limited further by the matching peak tag. A missing or invalid peak does not permit a boost. This is not a true-peak limiter and does not guarantee that EQ or your operating system cannot clip later. MP3, Spotify and server playback are unaffected. An authorized file explicitly added to and played from the local library is treated as an on-device file.
 
+## Save a moment in local playback
+
+For a seekable on-device MP3 or FLAC, select **Bookmark here** in the player. A small timeline
+notch marks the saved position. **Saved moments** lists those timestamps in order; select one
+to jump, or use the row menu to rename or remove it. If playback was paused, the jump keeps it
+paused. Seek placement depends on the file’s decoder; the displayed timestamp is not a
+guarantee of frame-perfect output.
+
+These bookmarks belong to the current profile and exact local recording. Reopen the same file
+to access its markers again. Another copy with the same visible title, or a changed file at
+the old path, does not automatically inherit them. No changes are made to your audio file.
+The first pass does not sync between devices or bookmark Spotify or home-server streams.
+
 ## Let someone view your profile
 
 In **Profile**, type a public alias, opt into sharing top tracks or artists if you want, and
