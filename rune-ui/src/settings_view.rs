@@ -278,8 +278,8 @@ fn display(s: &State, width: f32) -> El {
             width,
             l.tr("Language", "Idioma"),
             l.tr(
-                "Changes Rune’s controls and navigation.",
-                "Cambia los controles y la navegación de Rune.",
+                "Changes Stillwave’s controls and navigation.",
+                "Cambia los controles y la navegación de Stillwave.",
             ),
             segmented(
                 "settings-language",
@@ -433,7 +433,7 @@ fn playback(s: &State, width: f32) -> El {
                 ("vocal", l.tr("Vocal", "Voz"), EqualizerPreset::Vocal),
             ], |p, v| p.equalizer = v)))
         .child(setting(width, l.tr("Bypass EQ for FLAC", "Omitir EQ para FLAC"),
-            l.tr("Skip Rune’s EQ on lossless files. Crossfade and the system mixer can still alter output.", "Omite el EQ de Rune en archivos sin pérdidas. El fundido y el mezclador aún pueden alterar la salida."),
+            l.tr("Skip Stillwave’s EQ on lossless files. Crossfade and the system mixer can still alter output.", "Omite el EQ de Stillwave en archivos sin pérdidas. El fundido y el mezclador aún pueden alterar la salida."),
             switch(l, "settings-lossless", p.lossless_bypass, |p, v| p.lossless_bypass = v)))
         .child(section(l.tr("Spotify Premium", "Spotify Premium")))
         .child(setting(width, l.tr("Streaming quality", "Calidad de transmisión"),
@@ -509,8 +509,8 @@ fn privacy(s: &State, width: f32) -> El {
             width,
             l.tr("Referenced files", "Archivos referenciados"),
             l.tr(
-                "Your original files aren’t copied into Rune.",
-                "Rune no copia tus archivos originales.",
+                "Your original files aren’t copied into Stillwave.",
+                "Stillwave no copia tus archivos originales.",
             ),
             stat(amount(linked_bytes)),
         ))

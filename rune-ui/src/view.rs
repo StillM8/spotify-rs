@@ -221,7 +221,7 @@ fn logo() -> El {
         .gap(9.)
         .center_y()
         .child(artwork(32., 1))
-        .child(col().gap(1.).child(label("Rune", 22., 760., PRIMARY)))
+        .child(col().gap(1.).child(label("Stillwave", 22., 760., PRIMARY)))
 }
 
 pub fn render(s: &State, cx: &mut Cx<State>) -> El {
@@ -1032,7 +1032,7 @@ fn web_footer(_s: &State, compact: bool) -> El {
             false,
             State::open_web,
         ))
-        .child(button("premium", "Play in Rune · Premium", true, |s| {
+        .child(button("premium", "Play in Stillwave · Premium", true, |s| {
             s.send(Cmd::EnablePlayer)
         }))
 }
@@ -1586,7 +1586,7 @@ fn shortcuts_sheet(s: &State, solid: bool) -> El {
     }
     panel = panel.child(
         label(
-            "Shortcuts work in Rune and leave text fields alone.",
+            "Shortcuts work in Stillwave and leave text fields alone.",
             11.,
             510.,
             MUTED,
@@ -1759,7 +1759,7 @@ fn local_view(s: &State, hover_reveal: bool) -> El {
         .child(heading("Local audio", "Play MP3 and FLAC offline."))
         .child(col().w_full().gap(12.).padding(18.).radius(14.).fill(c(SIDE)).border(1., c(LINE))
             .child(kicker("IMPORT AUDIO", ACCENT))
-            .child(label("Rune keeps an offline copy in this profile. Your original stays where it is.", 13., 500., MUTED).wrap())
+            .child(label("Stillwave keeps an offline copy in this profile. Your original stays where it is.", 13., 500., MUTED).wrap())
             .child(button("pick-local", "Choose an audio file", true, |_| {}).h(48.).on_press(crate::android_import::pick)));
     if let Some(err) = &audio.error {
         page = page.child(label(err.clone(), 13., 550., ERROR).wrap());
@@ -2148,7 +2148,7 @@ fn sources_view(s: &State, compact: bool, hover_reveal: bool) -> El {
         .gap(12.)
         .child(heading(
             "Music sources",
-            "Bring your own collection to Rune.",
+            "Bring your own collection to Stillwave.",
         ))
         .child(connection);
     if !source.status.is_empty() && !source.is_buffering() {

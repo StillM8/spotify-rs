@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "name": "Rune Sample Catalog",
+  "name": "Stillwave Sample Catalog",
   "illustrative": true,
   "entries": [
     {
@@ -10,7 +10,7 @@
       "artist": "Low Aster",
       "album": "Signals After Dark",
       "edition": "Studio mix",
-      "contributor": "Rune demo fixture",
+      "contributor": "Stillwave demo fixture",
       "credits": [
         {
           "role": "vocals",
@@ -33,7 +33,7 @@
       "artist": "Low Aster",
       "album": "Signals After Dark",
       "edition": "Studio mix",
-      "contributor": "Rune demo fixture",
+      "contributor": "Stillwave demo fixture",
       "credits": [
         {
           "role": "vocals",
@@ -56,7 +56,7 @@
       "artist": "Low Aster",
       "album": "Signals After Dark",
       "edition": "Studio mix",
-      "contributor": "Rune demo fixture",
+      "contributor": "Stillwave demo fixture",
       "credits": [
         {
           "role": "composition",
@@ -75,7 +75,7 @@
       "artist": "Vale Meridian",
       "album": "Soundings",
       "edition": "Original recording",
-      "contributor": "Rune demo fixture",
+      "contributor": "Stillwave demo fixture",
       "credits": [
         {
           "role": "composition",
@@ -98,7 +98,7 @@
       "artist": "Vale Meridian",
       "album": "Soundings",
       "edition": "Original recording",
-      "contributor": "Rune demo fixture",
+      "contributor": "Stillwave demo fixture",
       "credits": [
         {
           "role": "vocals",
@@ -121,7 +121,7 @@
       "artist": "Sable Route",
       "album": "Movement Study",
       "edition": "Original recording",
-      "contributor": "Rune demo fixture",
+      "contributor": "Stillwave demo fixture",
       "credits": [
         {
           "role": "composition",
@@ -144,7 +144,7 @@
       "artist": "Sable Route",
       "album": "Movement Study",
       "edition": "Alternate take",
-      "contributor": "Rune demo fixture",
+      "contributor": "Stillwave demo fixture",
       "credits": [
         {
           "role": "keys",
@@ -163,7 +163,7 @@
       "artist": "Mira October",
       "album": "Letters from the Shoal",
       "edition": "Chapter 1 · example edition",
-      "contributor": "Rune demo fixture",
+      "contributor": "Stillwave demo fixture",
       "credits": [
         {
           "role": "author",
@@ -186,7 +186,7 @@
       "artist": "Mira October",
       "album": "Letters from the Shoal",
       "edition": "Chapter 2 · example edition",
-      "contributor": "Rune demo fixture",
+      "contributor": "Stillwave demo fixture",
       "credits": [
         {
           "role": "author",
@@ -209,7 +209,7 @@
       "artist": "Iona Quill",
       "album": "Field Guides to Elsewhere",
       "edition": "Unabridged · example edition",
-      "contributor": "Rune demo fixture",
+      "contributor": "Stillwave demo fixture",
       "credits": [
         {
           "role": "author",

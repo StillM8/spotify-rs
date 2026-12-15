@@ -1,7 +1,8 @@
-# Spotify-rs
+# Stillwave
 
-A native desktop music app built on [Anomaly Rune](https://github.com/anomalyco/rune).
-Rune is the only frontend on this branch; the old egui app remains recoverable through Git.
+A native music player for desktop and Android, built on [Anomaly Rune](https://github.com/anomalyco/rune).
+Stillwave is the app; Rune is the UI toolkit. The old egui app remains recoverable through Git.
+Existing build commands, settings paths, and Android package IDs are unchanged.
 See the [release goals and test gates](docs/release-goals.md) for what is verified and what is still in progress.
 
 ```sh
@@ -25,11 +26,11 @@ and move build caches off memory-backed temporary storage.
 - After authorization, browse playlists, Liked Songs, search and the current queue where your
   app registration permits. If you're migrating from the legacy shared registration, sign in with
   your own Client ID; a previous token cannot automatically grant access under a different registration.
-- **Play in Rune · Premium** starts the native Connect player via [librespot](https://github.com/librespot-org/librespot).
+- **Play in Stillwave · Premium** starts the native Connect player via [librespot](https://github.com/librespot-org/librespot).
   It requires Spotify Premium and Spotify must accept the account, registration and requested endpoint.
   Live service availability is separate from the account-free demo. Free Spotify catalog playback
   uses the Web Player in your browser; you do not have to install the official desktop app.
-  Rune is not a full replacement for all Spotify products or a way around plan restrictions.
+  Stillwave is not a full replacement for all Spotify products or a way around plan restrictions.
 
 ## Local audio
 
@@ -67,7 +68,7 @@ Use **Ctrl** on Windows/Linux and **Command** on macOS:
 | Ctrl/⌘ + Shift + K | Show shortcuts |
 | Ctrl/⌘ + K | Focus global search |
 
-Shortcuts don't intercept typing in text fields. Supported hardware media keys work when Rune
+Shortcuts don't intercept typing in text fields. Supported hardware media keys work when Stillwave
 receives them; this is not a global system-wide hotkey service.
 
 Build separate integrations with the [local playback API and Home Assistant example](docs/control-api.md).
@@ -82,7 +83,7 @@ The catalog does not contain or distribute music, audiobook media, or stream URL
 
 If a recording is already on your device, play that MP3 or FLAC, then choose the record and **Link current file**.
 The association is private and manual; an unambiguous title-and-artist match is only a suggestion.
-**Find on my server** searches your separately configured OpenSubsonic provider. Rune never
+**Find on my server** searches your separately configured OpenSubsonic provider. Stillwave never
 assumes a match grants playback rights. On-device `cover.jpg`, `cover.jpeg`, `cover.png`,
 `folder.jpg`, or `folder.png` beside a chosen file can be shown as artwork. Illustrated
 sleeves are the fallback, not official release artwork.
@@ -104,7 +105,7 @@ Snapshot scenes: `login`, `home`, `playlist`, `search`, `liked`, `queue`, `local
 `orbit`, `orbit-mini`, `shortcuts`, `catalog`, `catalog-albums`, `catalog-detail`,
 `catalog-listening`, `catalog-sharing`, `profiles`, `settings`, `settings-es`, `settings-zoom`, `settings-crossfade`, and `library-drawer`.
 The abstract playlist sleeves are drawn locally and are not official Spotify artwork.
-Page transitions, cover entrances, and press/hover feedback use Rune's system Reduce Motion preference.
+Page transitions, cover entrances, and press/hover feedback respect the system Reduce Motion preference.
 Headless rendering needs a compatible GPU adapter; Linux software Vulkan also works.
 
 ### Saved library and self-hosted servers
@@ -119,4 +120,4 @@ Headless rendering needs a compatible GPU adapter; Linux software Vulkan also wo
   starting. Download stores an original copy in the app data folder and adds it to the offline
   library. MP3 and FLAC are supported, up to 128 MiB per file. The server is never modified.
 - [Spotify offline downloads](https://support.spotify.com/us/article/listen-offline/) are separate:
-  they stay in Spotify's official app. Rune does not export or sync Spotify tracks to a server.
+  they stay in Spotify's official app. Stillwave does not export or sync Spotify tracks to a server.

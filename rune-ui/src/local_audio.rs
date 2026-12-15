@@ -731,7 +731,7 @@ fn audio_worker(
                 e.stop();
                 e.revision = id;
                 e.snap = paths.first().cloned().map(initial_snapshot).unwrap_or_default();
-                e.snap.error = Some("Open Rune and try again. Android did not grant audio focus.".into());
+                e.snap.error = Some("Open Stillwave and try again. Android did not grant audio focus.".into());
                 Ok(Command::SetPlaying(false))
             }
             Ok(Command::SetPlaying(true) | Command::Toggle)

@@ -1,4 +1,4 @@
-//! Native Rune motion tokens derived from the D3 Motion Pro interaction presets.
+//! Native Stillwave motion tokens derived from the D3 Motion Pro interaction presets.
 //! Physical movement retains velocity when retargeted. Color and opacity never bounce.
 use rune::{Anim, Curve, Easing, El, Spring, Transition};
 

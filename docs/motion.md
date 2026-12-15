@@ -1,4 +1,4 @@
-# Motion in Rune
+# Motion in Stillwave
 
 D3 Motion Pro is the design reference for the shared UI, not a browser runtime dependency. Rust uses Rune's retargetable native springs. The shared `motion.rs` is the source of truth for physical feedback, panel timing, neutral paint fades, and concentric radii. Keep Rune's peach accent and preserve actual artwork colors; settings stay readable rather than picking up artwork tints.
 

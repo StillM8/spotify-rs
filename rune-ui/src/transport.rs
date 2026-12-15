@@ -522,7 +522,7 @@ impl State {
             artists: artist.into(),
             progress_ms,
             duration_ms,
-            device_name: "Rune demo player".into(),
+            device_name: "Stillwave demo player".into(),
             ..PlaybackView::default()
         });
     }

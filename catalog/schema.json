@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "Rune metadata catalog v1",
+  "title": "Stillwave metadata catalog v1",
   "type": "object",
   "additionalProperties": false,
   "required": ["version", "name", "entries"],

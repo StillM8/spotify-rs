@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds the native Rune preview without Gradle. See docs/android-preview.md.
+# Builds the native Stillwave preview without Gradle. See docs/android-preview.md.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 app="$(pwd -P)"
@@ -77,6 +77,6 @@ cp android/OPEN-MUSIC-NOTICES.txt "$work/input/assets/notices/OPEN-MUSIC.txt"
 "$buildtools/apksigner" sign --ks "$RUNE_PREVIEW_KEYSTORE" --ks-pass env:RUNE_PREVIEW_KEY_PASS \
   --ks-key-alias "${RUNE_PREVIEW_KEY_ALIAS:-runepreview}" --out "$work/signed.apk" "$work/aligned.apk"
 "$buildtools/apksigner" verify --verbose "$work/signed.apk"
-apk="$destination/Rune-Music-Android-Preview-$abi.apk"
+apk="$destination/Stillwave-Android-Preview-$abi.apk"
 cp "$work/signed.apk" "$apk"
 sha256sum "$apk"

@@ -161,9 +161,9 @@ impl PlaylistManifest {
         }
         // Do not include serde’s free-form error in the UI; it can echo pasted data.
         let wire: Wire = serde_json::from_str(json)
-            .map_err(|_| "This is not a valid Rune playlist manifest.".to_owned())?;
+            .map_err(|_| "This is not a valid Stillwave playlist manifest.".to_owned())?;
         if wire.version != VERSION {
-            return Err("This Rune playlist manifest version isn’t supported.".into());
+            return Err("This Stillwave playlist manifest version isn’t supported.".into());
         }
         if wire.entries.len() > MAX_ENTRIES {
             return Err(format!(

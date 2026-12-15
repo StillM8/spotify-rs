@@ -1,6 +1,6 @@
 # Progressive OpenSubsonic: implementation notes
 
-The existing request downloads the full response to a private temporary file before starting Rune's decoder. The 90-second total deadline and 128 MiB track limit were designed for that path. Improving cancellation does not make it a streaming decoder. The explicit **Download** path stays separate from Play.
+The existing request downloads the full response to a private temporary file before starting Stillwave's decoder. The 90-second total deadline and 128 MiB track limit were designed for that path. Improving cancellation does not make it a streaming decoder. The explicit **Download** path stays separate from Play.
 
 ## First incremental playback milestone
 
@@ -12,7 +12,7 @@ The existing request downloads the full response to a private temporary file bef
 
 ## Seek/reconnect is a separate milestone
 
-Treat raw and transcoded URIs as separate representations. A server accepting or ignoring offset is not evidence of the position that was played. Require decoded markers in the resulting audio. Byte range reuse requires an exact valid Content-Range and stable representation; a full 200 restarts the response. Preserve Rune's current direct server connection model and do not introduce an internet relay.
+Treat raw and transcoded URIs as separate representations. A server accepting or ignoring offset is not evidence of the position that was played. Require decoded markers in the resulting audio. Byte range reuse requires an exact valid Content-Range and stable representation; a full 200 restarts the response. Preserve Stillwave's current direct server connection model and do not introduce an internet relay.
 
 ## Verification
 

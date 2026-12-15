@@ -1,4 +1,4 @@
-//! Experimental encoded FLAC pipe. Not connected to Rune's playback UI yet.
+//! Experimental encoded FLAC pipe. Not connected to Stillwave's playback UI yet.
 use std::io::{self, Read};
 use tokio::sync::{mpsc, oneshot};
 

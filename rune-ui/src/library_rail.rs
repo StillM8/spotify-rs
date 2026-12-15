@@ -403,7 +403,7 @@ fn entries(s: &State, t: Language) -> Vec<Entry> {
             "catalog-artist",
             &record.artist,
             record.artist.clone(),
-            t.tr("Artist · Rune catalog", "Artista · Catálogo de Rune")
+            t.tr("Artist · Stillwave catalog", "Artista · Catálogo de Stillwave")
                 .into(),
             Target::CatalogArtist(record.artist.clone()),
         ));
@@ -521,7 +521,7 @@ pub fn render(s: &State, compact: bool) -> El {
             } else {
                 t.tr("+ Create", "+ Crear")
             },
-            t.tr("Create a Rune playlist", "Crear una lista de Rune"),
+            t.tr("Create a Stillwave playlist", "Crear una lista de Stillwave"),
             false,
             |s| {
                 s.discovery.tab(CatalogTab::Share);
@@ -789,7 +789,7 @@ fn entry_row(entry: &Entry, s: &State, compact: bool, t: Language) -> El {
         ))
         .child(menu_item(
             format!("library-open-{key}"),
-            t.tr("Open in Rune", "Abrir en Rune"),
+            t.tr("Open in Stillwave", "Abrir en Stillwave"),
             move |s| {
                 remember(s, &menu_open_key);
                 open.open(s);
@@ -883,7 +883,7 @@ mod tests {
             "artist",
             name,
             name.into(),
-            "Artist · Rune catalog".into(),
+            "Artist · Stillwave catalog".into(),
             Target::CatalogArtist(name.into()),
         )
     }

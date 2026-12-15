@@ -514,7 +514,7 @@ impl Worker {
         );
 
         let connect_config = ConnectConfig {
-            name: "Spotify-rs".to_string(),
+            name: "Stillwave".to_string(),
             device_type: DeviceType::Computer,
             ..Default::default()
         };
@@ -528,7 +528,7 @@ impl Worker {
         self.player = Some(PlayerHandle { spirc, task });
         self.device_id = Some(device_id);
         self.emit(Ev::Status(
-            "Spotify-rs is now the selected playback device. Choose a track to play.".into(),
+            "Stillwave is now the selected playback device. Choose a track to play.".into(),
         ));
         Ok(())
     }
@@ -1088,7 +1088,7 @@ fn handle_callback_request(
             stream,
             404,
             "Sign-in no longer active",
-            "<h1>This sign-in is no longer active.</h1><p>Return to Rune to open the current link.</p>",
+            "<h1>This sign-in is no longer active.</h1><p>Return to Stillwave to open the current link.</p>",
             false,
         );
         return None;
@@ -1100,7 +1100,7 @@ fn handle_callback_request(
             200,
             "Login failed",
             "<div class=\"badge\">✕</div><h1>Authorization was not completed</h1>\
-             <p>Return to Rune and try again.</p>",
+             <p>Return to Stillwave and try again.</p>",
             false,
         );
         return Some(Err(anyhow!("Spotify authorization was not completed")));
@@ -1111,7 +1111,7 @@ fn handle_callback_request(
             200,
             "Authorization received",
             "<div class=\"badge\">✓</div><h1>Authorization received</h1>\
-             <p>You can close this tab and check your sign-in in Rune.</p>",
+             <p>You can close this tab and check your sign-in in Stillwave.</p>",
             true,
         );
         return Some(Ok(code.clone()));
