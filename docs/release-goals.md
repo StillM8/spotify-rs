@@ -1,17 +1,17 @@
-# Stillwave release goals
+# sillypee release goals
 
-Stillwave stays free and shares one core across desktop and Android. Local and home-server playback must work without Spotify. A release check records what ran, the exact build or fixture revision, and whether it used synthetic data, a real server, an emulator, or a physical device. A green unit test never substitutes for a device run.
+sillypee stays free and shares one core across desktop and Android. Local and home-server playback must work without Spotify. A release check records what ran, the exact build or fixture revision, and whether it used synthetic data, a real server, an emulator, or a physical device. A green unit test never substitutes for a device run.
 
 ## 1. Home-server playback that starts promptly and stops cleanly
 
 See the [design notes](progressive-audio-design.md) and [PCM and socket acceptance harness](../qa/streaming/README.md).
 
-- [x] Add cancellation for pending server playback during Stop, track replacement and profile changes. A loopback fixture verified TCP closure and no old playback when switching back to a profile. The cancel button passed a narrow Stillwave UI test. Disconnect and source handoff use the same cancellation path; physical-device retesting stays open.
+- [x] Add cancellation for pending server playback during Stop, track replacement and profile changes. A loopback fixture verified TCP closure and no old playback when switching back to a profile. The cancel button passed a narrow sillypee UI test. Disconnect and source handoff use the same cancellation path; physical-device retesting stays open.
 - [x] Build and test the experimental HTTP, FLAC and PCM-ring components together against a loopback response. This is decoder output, not device playback.
 - [ ] Start decoded audio before the response finishes, with a bounded buffer. On a healthy throttled connection, hear or capture valid PCM past 90 seconds wall time. A paused or stalled decoder must not grow memory indefinitely or block the UI.
 - [ ] Verify seek/reconnect with distinct markers in an actual recording. Track raw, fresh transcode and warmed transcode separately. Check 206/Content-Range and the representation before partial reuse. Disable seek for paths that can't prove it; don't fake it by changing the slider.
 - [ ] Separately verify authorized downloads and cold-start offline playback. Test disabled downloads and server transcodes; call a file original only when its bytes match.
-- [x] Browse and download an original FLAC from isolated Navidrome 0.65.0 and gonic 0.23.0. Stillwave saved byte-for-byte copies only to the local library. This is not a progressive playback test.
+- [x] Browse and download an original FLAC from isolated Navidrome 0.65.0 and gonic 0.23.0. sillypee saved byte-for-byte copies only to the local library. This is not a progressive playback test.
 - [ ] Pass the progressive playback gate with a controlled fixture and pinned real Navidrome and gonic.
 
 ## 2. Android playback that works with the screen off
@@ -30,7 +30,7 @@ The [queue-order prototype and wiring plan](local-queue-integration.md) are not 
 - [ ] Exercise manual next/previous, repeat off/one/all, failed files and automatic transitions. Repeat All rebuilds the cycle without immediately replaying its terminal occurrence when another is available.
 - [ ] Restore two queues independently after relaunch and restore the second A by occurrence. Keep provider queues separate. Match worker promotion and audible playback to the planned occurrence before declaring the integration ready.
 
-## 4. Official Spotify controls, independent of Stillwave's audio engine
+## 4. Official Spotify controls, independent of sillypee's audio engine
 
 Current behavior: the personal Spotify Library shelf uses Spotify sign-in and sends playback to Spotify. There is no App Remote control yet.
 

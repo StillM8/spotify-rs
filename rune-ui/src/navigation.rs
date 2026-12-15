@@ -327,7 +327,7 @@ pub fn phone_bar(s: &State) -> El {
         .child(destination("top-library", l.tr("Library", "Biblioteca"), Icon::Library,
             s.library_drawer_open, false, |s, tx| toggle_library(s, tx, false))
             .size(46., 46.).expanded(s.library_drawer_open))
-        .child(label("Stillwave", 19., 740., PRIMARY).grow(1.).min_w(0.).truncate_fade())
+        .child(label("sillypee", 19., 740., PRIMARY).grow(1.).min_w(0.).truncate_fade())
         .child(destination("top-search", l.tr("Search", "Buscar"), Icon::Search,
             s.page == Page::Search, false, |s, tx| {
                 s.navigate(Page::Search);
@@ -378,7 +378,7 @@ pub fn bar(s: &State, width: f32, docked: bool) -> El {
     let very_small = width < 630.;
     let brand = row().gap(7.).center_y().child(artwork(28., 1));
     let brand = if wide {
-        brand.child(label("Stillwave", 15., 740., PRIMARY))
+        brand.child(label("sillypee", 15., 740., PRIMARY))
     } else {
         brand
     };
@@ -392,7 +392,7 @@ pub fn bar(s: &State, width: f32, docked: bool) -> El {
             brand
                 .key("home-brand")
                 .role("button")
-                .label(l.tr("Stillwave home", "Inicio de Stillwave"))
+                .label(l.tr("sillypee home", "Inicio de sillypee"))
                 .focusable(true)
                 .px(2.)
                 .h(34.)

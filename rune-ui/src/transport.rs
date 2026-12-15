@@ -522,7 +522,7 @@ impl State {
             artists: artist.into(),
             progress_ms,
             duration_ms,
-            device_name: "Stillwave demo player".into(),
+            device_name: "sillypee demo player".into(),
             ..PlaybackView::default()
         });
     }

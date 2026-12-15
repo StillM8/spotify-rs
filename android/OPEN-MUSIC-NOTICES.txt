@@ -7,7 +7,7 @@ Project: https://welltemperedclavier.org/
 
 Recordings licensed under Creative Commons Attribution 3.0 Unported:
 https://creativecommons.org/licenses/by/3.0/
-The composition is public domain. Stillwave ships the Wikimedia Commons MP3 transcodes
+The composition is public domain. sillypee ships the Wikimedia Commons MP3 transcodes
 from the source recordings listed below, without further audio processing.
 
 https://commons.wikimedia.org/wiki/File:Kimiko_Ishizaka_-_Bach-_Well-Tempered_Clavier,_Book_1_-_01_Prelude_No._1_in_C_major,_BWV_846.flac

@@ -1,4 +1,4 @@
-# Stillwave for Android (preview)
+# sillypee for Android (preview)
 
 The Android app uses the same Rust state, views, local decoder, and OpenSubsonic client as desktop. Rune's native Android Activity hosts it directly, without Electron or a WebView.
 
@@ -6,7 +6,7 @@ The Android app uses the same Rust state, views, local decoder, and OpenSubsonic
 - Local audio uses Android's document picker for MP3/FLAC, copies only the selected file into the active profile, and plays the copy. Deleting a library entry does not delete the source file. Imported audio is app-private and doesn't survive uninstall.
 - OpenSubsonic connections require HTTPS (HTTP is available for loopback fixtures). The preview uses the existing buffered server playback and does not claim progressive streaming.
 - Spotify playback opens the official service. The separate Spotify Library shelf can sign in for personal testing, but does not play Spotify audio. Background audio, lock-screen controls, and physical phone coverage are not release-tested.
-- Android owns system bars, document picker, and its keyboard. The Stillwave UI respects their insets. The preview does not need broad filesystem permissions.
+- Android owns system bars, document picker, and its keyboard. The sillypee UI respects their insets. The preview does not need broad filesystem permissions.
 
 ## Building
 
@@ -18,9 +18,9 @@ Compile `android/RuneMusicApplication.kt` with the pinned toolkit's `crates/rune
 
 ### Background playback (0.1.2)
 
-Start an MP3 or FLAC in Stillwave, then go Home or lock the phone. Stillwave keeps the Rust audio worker running through an Android media-playback foreground service. The system player exposes play, pause, seek, and stop. Tune the queue before leaving Rune; automatic local playback uses the staged order, including repeat. Spotify still hands off to Spotify, and a home-server track still has to finish its existing download-to-buffer step before Rune can play it.
+Start an MP3 or FLAC in sillypee, then go Home or lock the phone. sillypee keeps the Rust audio worker running through an Android media-playback foreground service. The system player exposes play, pause, seek, and stop. Tune the queue before leaving Rune; automatic local playback uses the staged order, including repeat. Spotify still hands off to Spotify, and a home-server track still has to finish its existing download-to-buffer step before Rune can play it.
 
-The app asks for audio focus on explicit playback, pauses on focus loss or a noisy route change, and does not automatically start after a reboot or force-stop. Playback uses the shared device output, takes a CPU-only wake lock only while playing, and does not request a Wi-Fi lock, a screen lock, or battery-optimization exemptions. Pause suspends the device audio callbacks; the notification offers resume for up to 30 seconds without a CPU wake lock. Stop/end removes it. Stillwave's Android view cancels display frames when paused; the control worker slows to roughly one check a second far from a known track end when hidden. Decoder and mixer code are optimized in the APK.
+The app asks for audio focus on explicit playback, pauses on focus loss or a noisy route change, and does not automatically start after a reboot or force-stop. Playback uses the shared device output, takes a CPU-only wake lock only while playing, and does not request a Wi-Fi lock, a screen lock, or battery-optimization exemptions. Pause suspends the device audio callbacks; the notification offers resume for up to 30 seconds without a CPU wake lock. Stop/end removes it. sillypee's Android view cancels display frames when paused; the control worker slows to roughly one check a second far from a known track end when hidden. Decoder and mixer code are optimized in the APK.
 
 Battery savings in percentage points or mAh require physical-device A/B testing; emulator timing and battery statistics do not establish power consumption.
 
@@ -40,11 +40,11 @@ then appear alongside local files, not in the metadata catalog. See
 `android/OPEN-MUSIC-NOTICES.txt` for attribution, license and source links.
 The Android build verifies the pinned downloads; set `RUNE_PACK_OPEN_MUSIC=0`
 when building intentionally without media. Spotify Premium offline downloads
-are not transferable files and do not appear in Stillwave.
+are not transferable files and do not appear in sillypee.
 
 ### Read-only Spotify library (0.1.5 personal preview)
 
-Open **Home → Spotify Library** (also under Profile). Stillwave uses Spotify's official
+Open **Home → Spotify Library** (also under Profile). sillypee uses Spotify's official
 Authorization Code with PKCE and opens the Spotify Accounts page in a browser.
 Use a Spotify Developer Dashboard app you control, register
 `http://127.0.0.1:5588/spotify-library`, and enter its public Client ID.
@@ -58,8 +58,8 @@ and [redirect rules](https://developer.spotify.com/personal/documentation/web-ap
   Individual items open Spotify; there is no in-app Spotify audio or local-cache access.
 - Only the public Client ID is remembered per device profile. OAuth tokens are used
   for the requests and not saved. Visible results stay in memory for this session and
-  are discarded on Disconnect, profile change, or exit. Stillwave does not upload account
-  data to a Stillwave service or include it in Explore, Catalog, listening insights, shares,
+  are discarded on Disconnect, profile change, or exit. sillypee does not upload account
+  data to a sillypee service or include it in Explore, Catalog, listening insights, shares,
   or the Playlist Bridge. No email, subscription details, write scopes, or playback
   privileges are requested. Use Spotify's account Apps page to revoke the underlying
   permission granted to your Spotify developer app.

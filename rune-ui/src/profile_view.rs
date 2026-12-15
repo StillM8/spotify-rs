@@ -146,7 +146,7 @@ pub fn render(s: &State, compact: bool, phone: bool) -> El {
                     if cfg!(target_os = "android") { "Abrir Spotify" } else { "Conectar Spotify" }), phone))
         })
         .child(if phone { rune::el() } else {
-            label(t("Choose the intended account on Spotify’s website. Stillwave never asks for your Spotify password.", "Elige la cuenta en el sitio de Spotify. Stillwave nunca solicita tu contraseña de Spotify."), 11., 540., MUTED).wrap()
+            label(t("Choose the intended account on Spotify’s website. sillypee never asks for your Spotify password.", "Elige la cuenta en el sitio de Spotify. sillypee nunca solicita tu contraseña de Spotify."), 11., 540., MUTED).wrap()
         });
     root = root.child(spotify.child(row().child(button("profile-spotify-library",
         t("Spotify Library", "Biblioteca de Spotify"), false, |s| s.navigate(Page::SpotifyLibrary)).h(44.))));
@@ -159,7 +159,7 @@ pub fn render(s: &State, compact: bool, phone: bool) -> El {
 
     let mut card = panel().child(if phone { label(t("Public profile card", "Tarjeta de perfil"), 17., 720., PRIMARY) }
         else { display(t("Public profile card", "Tarjeta de perfil"), 25.) })
-        .child(label(t("Share an alias and the highlights you choose. Stillwave never posts it automatically.", "Comparte un alias y los datos que elijas. Stillwave nunca publica la tarjeta automáticamente."), 12., 550., MUTED).wrap())
+        .child(label(t("Share an alias and the highlights you choose. sillypee never posts it automatically.", "Comparte un alias y los datos que elijas. sillypee nunca publica la tarjeta automáticamente."), 12., 550., MUTED).wrap())
         .child(field("profile-public-alias", t("Public display name (type an alias)", "Nombre público (escribe un alias)"),
             &profile.public_name, |s| &mut s.profile_panel.public_name))
         .child(row().w_full().gap(7.)

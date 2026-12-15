@@ -128,7 +128,7 @@ impl Shelf {
             result,
         });
         self.snapshot = None;
-        self.message = "Sign in on Spotify’s page, then return to Stillwave.".into();
+        self.message = "Sign in on Spotify’s page, then return to sillypee.".into();
         Ok(url)
     }
 
@@ -270,7 +270,7 @@ async fn read<T: DeserializeOwned>(mut response: Response) -> Result<T, String> 
         StatusCode::OK => (),
         StatusCode::UNAUTHORIZED => return Err("Spotify rejected the connection. Sign in again.".into()),
         StatusCode::FORBIDDEN => return Err("Spotify denied access. For Personal access, check Premium and the app’s user allowlist.".into()),
-        StatusCode::TOO_MANY_REQUESTS => return Err("Spotify asked Stillwave to slow down. Try again later.".into()),
+        StatusCode::TOO_MANY_REQUESTS => return Err("Spotify asked sillypee to slow down. Try again later.".into()),
         StatusCode::BAD_REQUEST => return Err("Spotify rejected the sign-in request. Check the Client ID and registered redirect URL.".into()),
         _ => return Err("Spotify didn’t return this library section.".into()),
     }
@@ -292,7 +292,7 @@ async fn read<T: DeserializeOwned>(mut response: Response) -> Result<T, String> 
         bytes.extend_from_slice(&chunk);
     }
     serde_json::from_slice(&bytes)
-        .map_err(|_| "Spotify returned a response Stillwave couldn’t read.".into())
+        .map_err(|_| "Spotify returned a response sillypee couldn’t read.".into())
 }
 
 async fn get<T: DeserializeOwned>(

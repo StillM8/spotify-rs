@@ -1,12 +1,12 @@
-# Stillwave local control API v1
+# sillypee local control API v1
 
-Stillwave can expose its current playback state and accept a fixed set of transport controls. Build a
+sillypee can expose its current playback state and accept a fixed set of transport controls. Build a
 Home Assistant automation, a keyboard launcher, or a separate plugin that calls the API without
-running code inside Stillwave.
+running code inside sillypee.
 
 ## Enable it
 
-The listener is off by default. Create a private token file once, then start Stillwave with the path. On
+The listener is off by default. Create a private token file once, then start sillypee with the path. On
 a Unix shell with OpenSSL installed:
 
 ```sh
@@ -18,9 +18,9 @@ cargo run --locked
 ```
 
 The API binds only to `127.0.0.1:5589`. To change the port, set `RUNE_CONTROL_PORT` before
-starting Stillwave. The token file must be private (`0600` on Unix) and contain 32–128 URL-safe ASCII
+starting sillypee. The token file must be private (`0600` on Unix) and contain 32–128 URL-safe ASCII
 characters with an optional trailing newline. Use the random generator, not a phrase or a Spotify
-login. Keep the file outside your repository. Restart Stillwave with a new private file to rotate the
+login. Keep the file outside your repository. Restart sillypee with a new private file to rotate the
 token, or with `RUNE_CONTROL_TOKEN_FILE` unset to turn the API off. Only the file path goes into
 the launch environment, not the token.
 
@@ -64,7 +64,7 @@ Example when a file is loaded:
 `source` is `idle` or `local`; buffered server playback is also local. Spotify playback is not exposed. `repeat` is `off`, `all`, or `one`. Treat the
 capability flags as the app's current hints, not as a guarantee the next command completes.
 A track title can be personal information; avoid copying snapshots into public or long-lived logs.
-Stillwave does not expose local file paths, Spotify or music-server credentials, or the control token.
+sillypee does not expose local file paths, Spotify or music-server credentials, or the control token.
 
 ## Send a playback command
 
@@ -83,15 +83,15 @@ rune_curl -H 'Content-Type: application/json' \
 | `repeat` | Cycle repeat mode for the active source |
 | `stop` | Stop local audio |
 
-The API controls Stillwave's own local audio, including compatible buffered OpenSubsonic audio.
+The API controls sillypee's own local audio, including compatible buffered OpenSubsonic audio.
 Spotify controls stay inside the app, and the API does not export Spotify data or control the
 Free Web Player. There are no endpoints for launching arbitrary
 files or URLs, entering account credentials, uploading music, or administering a music server.
 
-`202 {"queued":true}` confirms only that Stillwave accepted the request into its bounded command
+`202 {"queued":true}` confirms only that sillypee accepted the request into its bounded command
 queue. Poll `GET /v1/state` to see state changes; an unavailable action may leave state unchanged.
 Avoid automatic retries of `toggle`, `shuffle`, `repeat`, or skip requests when the outcome is
-uncertain. A valid request can fail with `503` if Stillwave is still starting or the queue is full.
+uncertain. A valid request can fail with `503` if sillypee is still starting or the queue is full.
 `401` means invalid/missing credentials, `403` an unsupported origin or host, `413` a request
 that is too large, `415` a missing JSON content type, and `422` an invalid action or arguments.
 Send one request per HTTP/1.1 connection with a fixed `Content-Length`; chunked uploads and
@@ -104,8 +104,8 @@ and [RESTful](https://www.home-assistant.io/integrations/rest/) integrations. Th
 assumes that **Home Assistant's runtime can reach the API on its own loopback address**.
 A separately hosted server, VM, or container has its own loopback even when on the same physical
 machine. In that case use a private, encrypted tunnel you manage, terminating on a loopback port
-reachable by Home Assistant. If the local tunnel port differs from Stillwave's port, preserve the Host
-header `127.0.0.1:<Stillwave port>`. Do not expose an unauthenticated proxy.
+reachable by Home Assistant. If the local tunnel port differs from sillypee's port, preserve the Host
+header `127.0.0.1:<sillypee port>`. Do not expose an unauthenticated proxy.
 
 Store the header in Home Assistant's [`secrets.yaml`](https://www.home-assistant.io/docs/configuration/secrets/):
 
@@ -138,7 +138,7 @@ rest:
     headers:
       authorization: !secret rune_control_authorization
     sensor:
-      - name: "Stillwave Playback"
+      - name: "sillypee Playback"
         value_template: "{{ 'playing' if value_json.playing else 'paused' if value_json.source != 'idle' else 'idle' }}"
         json_attributes:
           - title

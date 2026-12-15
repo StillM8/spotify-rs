@@ -1,6 +1,6 @@
-# Share a Stillwave playlist without sharing the audio
+# Share a sillypee playlist without sharing the audio
 
-A Stillwave playlist manifest is an ordered list of recording IDs. People can exchange it through an
+A sillypee playlist manifest is an ordered list of recording IDs. People can exchange it through an
 existing private group, a direct message, or a shared folder. A group label is only a label on
 the manifest. It does not create a group, add members, enforce access control, or publish anything
 to a service. Use the sharing controls of the chat or folder to choose who can see it.
@@ -37,7 +37,7 @@ A playlist can still reveal someone's interests or the name of a private group. 
 optional group label, and entries before sending it.
 
 Version 1 also permits optional `mbid` (MusicBrainz recording ID) and `isrc` on an entry.
-If supplied, Stillwave requires a unique identifier match in the recipient's catalog, so different
+If supplied, sillypee requires a unique identifier match in the recipient's catalog, so different
 catalog slugs can refer to the same recording. Conflicting or ambiguous identifiers remain
-unresolved. Without these identifiers, Stillwave looks up the catalog slug and checks any text hints.
+unresolved. Without these identifiers, sillypee looks up the catalog slug and checks any text hints.
 Importing a playlist does not start playback.

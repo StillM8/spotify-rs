@@ -237,7 +237,7 @@ pub fn start() {
             }),
         ],
         ..AppSpec::new(
-            "Stillwave",
+            "sillypee",
             profile_runtime::startup_dimensions(),
             initial_state,
             view::render,
