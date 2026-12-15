@@ -1,0 +1,189 @@
+# GitHub discovery snapshot
+
+On 2026-12-15, a GitHub repository search returned **168 unique leads** across the ten searches below. Search page 1, up to 20 results per query; `archived:false` was appended. This is a reproducible triage sample, not a census or a claim that each project was feature-reviewed. Verify upstream docs and code before moving a feature into a release gate.
+
+Topic search can return SDKs, tools, unrelated or source-visible projects, or projects that use sources we will not implement. Listing a discovery result does not endorse it, grant rights, or add a dependency. The feature matrix records the upstreams actually relied on for individual rows.
+
+## Search inputs
+
+- `topic:music-player stars:>=250 archived:false`: 20 returned.
+- `topic:subsonic stars:>=40 archived:false`: 20 returned.
+- `topic:jellyfin-client stars:>=40 archived:false`: 20 returned.
+- `topic:audio-player stars:>=100 archived:false`: 20 returned.
+- `topic:mpd-client stars:>=30 archived:false`: 19 returned.
+- `topic:audiobook-player stars:>=40 archived:false`: 20 returned.
+- `topic:music-library stars:>=100 archived:false`: 20 returned.
+- `topic:spotify-client stars:>=100 archived:false`: 8 returned.
+- `topic:audio-visualizer stars:>=100 archived:false`: 20 returned.
+- `topic:music-server stars:>=100 archived:false`: 16 returned.
+
+## Deduplicated leads
+
+- [22004251-tech/dashdeck-harmonized-imports](https://github.com/22004251-tech/dashdeck-harmonized-imports) — music-server
+- [af-desktop/AF-Media-Bar](https://github.com/af-desktop/AF-Media-Bar) — audio-visualizer
+- [aiXander/Realtime_PyAudio_FFT](https://github.com/aiXander/Realtime_PyAudio_FFT) — audio-visualizer
+- [akshay2211/MusicWave](https://github.com/akshay2211/MusicWave) — music-library
+- [algerkong/AlgerMusicPlayer](https://github.com/algerkong/AlgerMusicPlayer) — music-player
+- [alnitak/flutter_soloud](https://github.com/alnitak/flutter_soloud) — audio-visualizer
+- [amcfy-music/amcfy-music](https://github.com/amcfy-music/amcfy-music) — jellyfin-client
+- [amll-dev/applemusic-like-lyrics](https://github.com/amll-dev/applemusic-like-lyrics) — audio-player
+- [analogcode/Swift-Radio-Pro](https://github.com/analogcode/Swift-Radio-Pro) — audio-player
+- [anandprtp/Antra](https://github.com/anandprtp/Antra) — music-library
+- [arttuperala/kmbmpdc](https://github.com/arttuperala/kmbmpdc) — mpd-client
+- [astrofox-io/astrofox](https://github.com/astrofox-io/astrofox) — audio-visualizer
+- [AumGupta/abyss-jellyfin](https://github.com/AumGupta/abyss-jellyfin) — jellyfin-client
+- [avdept/JellyBoxPlayer](https://github.com/avdept/JellyBoxPlayer) — jellyfin-client
+- [basharovV/musicat](https://github.com/basharovV/musicat) — music-library
+- [beetbox/beets](https://github.com/beetbox/beets) — music-library
+- [bjarneo/cliamp](https://github.com/bjarneo/cliamp) — jellyfin-client
+- [BLeeEZ/amperfy](https://github.com/BLeeEZ/amperfy) — subsonic
+- [bluefireteam/audioplayers](https://github.com/bluefireteam/audioplayers) — audio-player
+- [bookorbit/bookorbit](https://github.com/bookorbit/bookorbit) — audiobook-player
+- [calebj0seph/spectro](https://github.com/calebj0seph/spectro) — audio-visualizer
+- [CamilleScholtz/swmpc](https://github.com/CamilleScholtz/swmpc) — mpd-client
+- [chenqimiao/qm-music](https://github.com/chenqimiao/qm-music) — music-server
+- [Chevron7Locked/kima-hub](https://github.com/Chevron7Locked/kima-hub) — audiobook-player
+- [chthollyphile/folia-major](https://github.com/chthollyphile/folia-major) — music-player
+- [clangen/musikcube](https://github.com/clangen/musikcube) — audio-player, music-library
+- [coolight7/musicxx](https://github.com/coolight7/musicxx) — subsonic
+- [crmne/spotifast](https://github.com/crmne/spotifast) — music-player, spotify-client
+- [damontecres/Wholphin](https://github.com/damontecres/Wholphin) — jellyfin-client
+- [Deaftone/Deaftone](https://github.com/Deaftone/Deaftone) — music-server
+- [Difegue/Stylophone](https://github.com/Difegue/Stylophone) — mpd-client
+- [dmrschmidt/DSWaveformImage](https://github.com/dmrschmidt/DSWaveformImage) — audio-visualizer
+- [DonutWare/Fladder](https://github.com/DonutWare/Fladder) — jellyfin-client
+- [doublesymmetry/react-native-track-player](https://github.com/doublesymmetry/react-native-track-player) — audio-player, music-library
+- [dqsq2e2/ting-reader](https://github.com/dqsq2e2/ting-reader) — audiobook-player
+- [Dr-Blank/Vaani](https://github.com/Dr-Blank/Vaani) — audiobook-player
+- [dragonflylee/switchfin](https://github.com/dragonflylee/switchfin) — jellyfin-client
+- [drdilips1/Audiohub](https://github.com/drdilips1/Audiohub) — audiobook-player
+- [drewt/scmus](https://github.com/drewt/scmus) — mpd-client
+- [dylanljones/pyrekordbox](https://github.com/dylanljones/pyrekordbox) — music-library
+- [edde746/plezy](https://github.com/edde746/plezy) — jellyfin-client
+- [eddyizm/tempus](https://github.com/eddyizm/tempus) — subsonic
+- [elaye/mushu](https://github.com/elaye/mushu) — mpd-client
+- [epoupon/lms](https://github.com/epoupon/lms) — subsonic, music-server
+- [EspoirX/StarrySky](https://github.com/EspoirX/StarrySky) — music-library
+- [fangfufu/httpdirfs](https://github.com/fangfufu/httpdirfs) — subsonic
+- [finamp-app/finamp](https://github.com/finamp-app/finamp) — jellyfin-client
+- [flackbash/AudioAnchor](https://github.com/flackbash/AudioAnchor) — audiobook-player
+- [fooyin/fooyin](https://github.com/fooyin/fooyin) — audio-player
+- [FoxxMD/multi-scrobbler](https://github.com/FoxxMD/multi-scrobbler) — subsonic
+- [freeman-jiang/beatsync](https://github.com/freeman-jiang/beatsync) — audio-player
+- [fzn0x/mixmusic](https://github.com/fzn0x/mixmusic) — spotify-client
+- [gabehf/Koito](https://github.com/gabehf/Koito) — subsonic
+- [gitbobobo/StreamMusic](https://github.com/gitbobobo/StreamMusic) — jellyfin-client
+- [goxr3plus/XR3Player](https://github.com/goxr3plus/XR3Player) — audio-visualizer
+- [gstory0404/Cinetry](https://github.com/gstory0404/Cinetry) — subsonic, jellyfin-client
+- [GuardKenzie/miniplayer](https://github.com/GuardKenzie/miniplayer) — mpd-client
+- [guohuiyuan/go-music-dl](https://github.com/guohuiyuan/go-music-dl) — music-player
+- [hackingbeauty/react-mic](https://github.com/hackingbeauty/react-mic) — audio-visualizer
+- [harmonoid/harmonoid](https://github.com/harmonoid/harmonoid) — music-library
+- [hassio-addons/app-spotify-connect](https://github.com/hassio-addons/app-spotify-connect) — spotify-client
+- [HemantKArya/BloomeeTunes](https://github.com/HemantKArya/BloomeeTunes) — audio-player
+- [htkhiem/euphonica](https://github.com/htkhiem/euphonica) — mpd-client, audio-visualizer
+- [hvianna/audioMotion-analyzer](https://github.com/hvianna/audioMotion-analyzer) — audio-visualizer
+- [hvianna/audioMotion.js](https://github.com/hvianna/audioMotion.js) — audio-visualizer
+- [icidasset/diffuse](https://github.com/icidasset/diffuse) — music-library
+- [jarcode-foss/glava](https://github.com/jarcode-foss/glava) — audio-visualizer
+- [jcorporation/myMPD](https://github.com/jcorporation/myMPD) — mpd-client
+- [jean-voila/Spotifeur](https://github.com/jean-voila/Spotifeur) — spotify-client
+- [jeffvli/feishin](https://github.com/jeffvli/feishin) — music-player, subsonic
+- [JellyBookOrg/JellyBook](https://github.com/JellyBookOrg/JellyBook) — jellyfin-client
+- [jellyfin/jellyfin-desktop](https://github.com/jellyfin/jellyfin-desktop) — jellyfin-client
+- [jellyfin/jellyfin-mpv-shim](https://github.com/jellyfin/jellyfin-mpv-shim) — jellyfin-client
+- [jellyfin/jellyfin-webos](https://github.com/jellyfin/jellyfin-webos) — jellyfin-client
+- [jjazzboss/JJazzLab](https://github.com/jjazzboss/JJazzLab) — music-library
+- [JMPerez/spotify-dedup](https://github.com/JMPerez/spotify-dedup) — music-library
+- [karlstav/cava](https://github.com/karlstav/cava) — audio-visualizer
+- [kbarni/LARKPlayer](https://github.com/kbarni/LARKPlayer) — audiobook-player
+- [kimtore/pms](https://github.com/kimtore/pms) — mpd-client
+- [koel/koel](https://github.com/koel/koel) — music-player
+- [Kopuz-org/kopuz](https://github.com/Kopuz-org/kopuz) — subsonic
+- [kota-zo/Orpheon](https://github.com/kota-zo/Orpheon) — spotify-client
+- [kstep/rust-mpd](https://github.com/kstep/rust-mpd) — mpd-client
+- [KunMinX/Jetpack-MusicPlayer](https://github.com/KunMinX/Jetpack-MusicPlayer) — music-library
+- [kxdebug/Timbre](https://github.com/kxdebug/Timbre) — audiobook-player
+- [LargeModGames/spotatui](https://github.com/LargeModGames/spotatui) — subsonic, spotify-client
+- [Lifeforge-app/lifeforge](https://github.com/Lifeforge-app/lifeforge) — music-library
+- [listen1/listen1_chrome_extension](https://github.com/listen1/listen1_chrome_extension) — music-player
+- [listen1/listen1_desktop](https://github.com/listen1/listen1_desktop) — music-player
+- [lklynet/aurral](https://github.com/lklynet/aurral) — subsonic
+- [lscambo13/ElegantFin](https://github.com/lscambo13/ElegantFin) — jellyfin-client
+- [LUC4N3X/Levyra-deepsound](https://github.com/LUC4N3X/Levyra-deepsound) — audio-player
+- [luisbocanegra/plasma-audio-visualizer](https://github.com/luisbocanegra/plasma-audio-visualizer) — audio-visualizer
+- [LumePart/Explo](https://github.com/LumePart/Explo) — subsonic
+- [lyswhut/lx-music-desktop](https://github.com/lyswhut/lx-music-desktop) — music-player
+- [lyswhut/lx-music-mobile](https://github.com/lyswhut/lx-music-mobile) — music-player
+- [maotoumao/MusicFree](https://github.com/maotoumao/MusicFree) — music-player
+- [maotoumao/MusicFreeDesktop](https://github.com/maotoumao/MusicFreeDesktop) — music-player
+- [margbug01/MySpotify](https://github.com/margbug01/MySpotify) — spotify-client
+- [MayaPosch/NymphCast](https://github.com/MayaPosch/NymphCast) — audio-player
+- [MetrolistGroup/Metrolist](https://github.com/MetrolistGroup/Metrolist) — music-player
+- [mierak/rmpc](https://github.com/mierak/rmpc) — mpd-client
+- [mikebrady/shairport-sync](https://github.com/mikebrady/shairport-sync) — audio-player
+- [milkdrop2077/MilkDrop3](https://github.com/milkdrop2077/MilkDrop3) — audio-visualizer
+- [MoazSalem/litefin](https://github.com/MoazSalem/litefin) — jellyfin-client
+- [Moekotori/ECHO](https://github.com/Moekotori/ECHO) — subsonic
+- [Moonfin-Client/Moonfin-Core](https://github.com/Moonfin-Client/Moonfin-Core) — jellyfin-client
+- [mopidy/mopidy](https://github.com/mopidy/mopidy) — music-server
+- [moritzfrey95-beep/audiobook-wizarrd](https://github.com/moritzfrey95-beep/audiobook-wizarrd) — audiobook-player
+- [mpdel/mpdel](https://github.com/mpdel/mpdel) — mpd-client
+- [mpvnet-player/mpv.net](https://github.com/mpvnet-player/mpv.net) — audio-player
+- [msimonides/homerplayer](https://github.com/msimonides/homerplayer) — audiobook-player
+- [MusicPlayerDaemon/MPD](https://github.com/MusicPlayerDaemon/MPD) — audio-player
+- [muxinc/media-chrome](https://github.com/muxinc/media-chrome) — audio-player
+- [namidaco/namida](https://github.com/namidaco/namida) — audio-player
+- [naomiaro/waveform-playlist](https://github.com/naomiaro/waveform-playlist) — audio-visualizer
+- [narratarr/narratarr](https://github.com/narratarr/narratarr) — audiobook-player
+- [navidrome/navidrome](https://github.com/navidrome/navidrome) — subsonic, music-server
+- [nessli420/aurora](https://github.com/nessli420/aurora) — spotify-client
+- [noFAYZ/zuno](https://github.com/noFAYZ/zuno) — music-library
+- [nukeop/nuclear](https://github.com/nukeop/nuclear) — music-player
+- [Nyx0uf/Shinobu](https://github.com/Nyx0uf/Shinobu) — mpd-client
+- [openaudible/openaudible](https://github.com/openaudible/openaudible) — audiobook-player
+- [ParsonLabs/parson](https://github.com/ParsonLabs/parson) — music-server
+- [pauljoda/Prismedia](https://github.com/pauljoda/Prismedia) — audiobook-player, music-server
+- [PaulWoitaschek/Voice](https://github.com/PaulWoitaschek/Voice) — audiobook-player
+- [pear-devs/pear-desktop](https://github.com/pear-devs/pear-desktop) — music-player
+- [phandasm/waveform](https://github.com/phandasm/waveform) — audio-visualizer
+- [plainhub/plain-app](https://github.com/plainhub/plain-app) — music-player
+- [prayag17/Blink](https://github.com/prayag17/Blink) — jellyfin-client
+- [preziotte/party-mode](https://github.com/preziotte/party-mode) — audio-visualizer
+- [ptbsare/anx-calibre-manager](https://github.com/ptbsare/anx-calibre-manager) — audiobook-player
+- [qier222/YesPlayMusic](https://github.com/qier222/YesPlayMusic) — music-player, subsonic
+- [quodlibet/quodlibet](https://github.com/quodlibet/quodlibet) — music-library
+- [qxresearch/qxresearch-event-1](https://github.com/qxresearch/qxresearch-event-1) — audio-visualizer
+- [rain0r/ampd](https://github.com/rain0r/ampd) — mpd-client
+- [ravachol/kew](https://github.com/ravachol/kew) — audio-player
+- [readium/kotlin-toolkit](https://github.com/readium/kotlin-toolkit) — audiobook-player
+- [readium/mobile](https://github.com/readium/mobile) — audiobook-player
+- [readium/swift-toolkit](https://github.com/readium/swift-toolkit) — audiobook-player
+- [realidkroo/Mochy-Music](https://github.com/realidkroo/Mochy-Music) — music-player
+- [rukamori/ArchiveTune](https://github.com/rukamori/ArchiveTune) — music-player
+- [sagarchaulagai/aradia](https://github.com/sagarchaulagai/aradia) — audiobook-player
+- [sentriz/gonic](https://github.com/sentriz/gonic) — subsonic, music-server
+- [sergenes/runandread-audiobook](https://github.com/sergenes/runandread-audiobook) — audiobook-player
+- [snapcast/snapcast](https://github.com/snapcast/snapcast) — audio-player
+- [soggy8/musikat](https://github.com/soggy8/musikat) — music-server
+- [songloft-org/songloft](https://github.com/songloft-org/songloft) — subsonic, music-server
+- [SoongNoonien/plattenalbum](https://github.com/SoongNoonien/plattenalbum) — mpd-client
+- [SPlayer-Dev/SPlayer-Next](https://github.com/SPlayer-Dev/SPlayer-Next) — music-library
+- [strawberrymusicplayer/strawberry](https://github.com/strawberrymusicplayer/strawberry) — audio-player
+- [streamyfin/streamyfin](https://github.com/streamyfin/streamyfin) — jellyfin-client
+- [Super-Badmen-Viper/NSMusicS](https://github.com/Super-Badmen-Viper/NSMusicS) — audio-player, music-server
+- [supersonic-app/supersonic](https://github.com/supersonic-app/supersonic) — subsonic, audio-player
+- [swingmx/swingmusic](https://github.com/swingmx/swingmusic) — music-server
+- [Taiko2k/Tauon](https://github.com/Taiko2k/Tauon) — music-library
+- [Taishi-Y/MusicIndicator](https://github.com/Taishi-Y/MusicIndicator) — music-library
+- [team-spotube/spotube](https://github.com/team-spotube/spotube) — music-player
+- [TheRealSavi/iOpenPod](https://github.com/TheRealSavi/iOpenPod) — music-library
+- [torum/MPDCtrl](https://github.com/torum/MPDCtrl) — mpd-client
+- [trapd00r/pimpd2](https://github.com/trapd00r/pimpd2) — mpd-client
+- [trapexit/mergerfs](https://github.com/trapexit/mergerfs) — subsonic
+- [tsirysndr/music-player](https://github.com/tsirysndr/music-player) — music-server
+- [vcync/modV](https://github.com/vcync/modV) — audio-visualizer
+- [vimus/libmpd-haskell](https://github.com/vimus/libmpd-haskell) — mpd-client
+- [WB2024/WBs-Guide-to-Navidrome](https://github.com/WB2024/WBs-Guide-to-Navidrome) — music-server
+- [winters27/octo](https://github.com/winters27/octo) — music-server
+- [yktoo/ymuse](https://github.com/yktoo/ymuse) — mpd-client

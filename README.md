@@ -4,6 +4,7 @@ A native music player for desktop and Android, built on [Anomaly Rune](https://g
 Sillypee is the app; Rune is the UI toolkit. The old egui app remains recoverable through Git.
 Existing build commands, settings paths, and Android package IDs are unchanged.
 See the [release goals and test gates](docs/release-goals.md) for what is verified and what is still in progress.
+For future work, see the [GitHub research and feature parity backlog](docs/feature-parity.md).
 
 ```sh
 cargo run --locked                         # Open the native app
