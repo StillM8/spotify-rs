@@ -16,6 +16,7 @@ const MILK: u32 = 0xd8c2fa;
 const PEACH_INK: u32 = 0x2e1c15;
 const LIST: &str = "bookmark-list";
 const CLOSE: &str = "bookmarks-close";
+const MOMENTS_SCROLL: &str = "bookmarks-chronological";
 const RENAME_INPUT: &str = "bookmark-rename-input";
 
 /// Extra height to keep the one-tap actions on a separate row on phones as well as desktops.
@@ -64,6 +65,15 @@ fn close(s: &mut State, tx: &mut Tx) {
     tx.focus(LIST, true);
 }
 
+fn focus_row(tx: &mut Tx, id: u64) {
+    let key = format!("bookmark-menu-{id}");
+    // A short, keyboard-sized viewport may have unmounted the list. Its
+    // restored row must be visible before focus goes back to the overflow.
+    tx.instant();
+    tx.scroll_into_view_in(MOMENTS_SCROLL, &key);
+    tx.focus(key, true);
+}
+
 /// Escape takes a nested decision back to its row before dismissing the whole panel.
 pub(crate) fn dismiss(s: &mut State, tx: &mut Tx) -> bool {
     if !s.bookmarks_ui.open {
@@ -74,7 +84,7 @@ pub(crate) fn dismiss(s: &mut State, tx: &mut Tx) -> bool {
         .or(s.bookmarks_ui.menu_id)
     {
         reset_nested(s);
-        tx.focus(format!("bookmark-menu-{id}"), true);
+        focus_row(tx, id);
     } else {
         close(s, tx);
     }
@@ -135,20 +145,23 @@ pub(crate) fn quick_actions(s: &State) -> El {
 }
 
 /// Marks are decoration inside the slider's own hit box, never buttons or accessibility stops.
-pub(crate) fn notches(s: &State, max: u32, logical_width: f32) -> El {
-    let mut marks = el().key("bookmark-notches").absolute(0., 0.).size(logical_width, 20.).inert();
-    if max == 0 || logical_width < 4. {
+pub(crate) fn notches(s: &State, max: u32) -> El {
+    let mut marks = el().key("bookmark-notches").absolute(0., 0.).w_full().h(20.).inert();
+    if max == 0 {
         return marks;
     }
     let max = u64::from(max);
     for mark in s.bookmark_entries().iter().filter(|mark| mark.at_ms <= max) {
         let p = (mark.at_ms as f64 / max as f64) as f32;
         let active = s.bookmarks_ui.feedback_id == Some(mark.id);
-        // The five-point tick ends above the existing progress line.
+        // Same horizontal axis as the slider thumb (8 px); never intercept the slider.
         marks = marks.child(
-            el().key(format!("bookmark-notch-{}", mark.id))
-                .absolute((logical_width - 2.) * p, 1.).size(2., 5.).radius(1.)
-                .fill(c(if active { ACCENT } else { MILK })),
+            row().absolute(0., 1.).w_full().h(5.).px(3.)
+                .child(el().grow(p).min_w(0.))
+                .child(el().key(format!("bookmark-notch-{}", mark.id))
+                    .size(2., 5.).radius(1.).shrink_by(0.)
+                    .fill(c(if active { ACCENT } else { MILK })))
+                .child(el().grow(1. - p).min_w(0.)),
         );
     }
     marks
@@ -169,16 +182,21 @@ fn finish_rename(s: &mut State, tx: &mut Tx) {
     // Keep the field available if the action failed to save rather than losing the edit.
     if s.bookmark_entries().iter().any(|mark| mark.id == id && mark.label == name) {
         reset_nested(s);
-        tx.focus(format!("bookmark-menu-{id}"), true);
+        focus_row(tx, id);
     }
 }
 
-fn confirmation(s: &State, id: u64) -> El {
+fn automatic_name(label: &str, at: &str) -> bool {
+    label.is_empty() || label.strip_prefix("Bookmark at ") == Some(at)
+}
+
+fn confirmation(s: &State, id: u64, at: &str) -> El {
     let l = s.preferences.language;
     let cancel = l.tr("Cancel", "Cancelar");
     let remove = l.tr("Remove", "Eliminar");
     if s.bookmarks_ui.rename_id == Some(id) {
-        return col().key("bookmark-rename-form").w_full().gap(6.).pb(9.)
+        return col().key("bookmark-rename-form").w_full().gap(6.).padding(5.)
+            .child(label(format!("{} · {at}", l.tr("Rename moment", "Renombrar momento")), 13., 680., PRIMARY).truncate_fade())
             .child(
                 text_input(&s.bookmarks_ui.rename_text, TextStyle::new(14., 540.))
                     .key(RENAME_INPUT).single_line().w_full().h(44.).px(9.).radius(8.)
@@ -193,8 +211,8 @@ fn confirmation(s: &State, id: u64) -> El {
                 .child(small_button("bookmark-rename-submit", l.tr("Save", "Guardar"), l.tr("Save moment name", "Guardar el nombre"), true, finish_rename).grow(1.)));
     }
     if s.bookmarks_ui.remove_id == Some(id) {
-        return col().key("bookmark-remove-prompt").w_full().gap(5.).pb(9.)
-            .child(label(l.tr("Remove this saved moment?", "¿Eliminar este momento guardado?"), 13., 680., PRIMARY).wrap())
+        return col().key("bookmark-remove-prompt").w_full().gap(5.).padding(5.)
+            .child(label(format!("{} · {at}", l.tr("Remove this saved moment?", "¿Eliminar el momento?")), 13., 680., PRIMARY).wrap())
             .child(row().w_full().gap(6.)
                 .child(small_button("bookmark-remove-cancel", cancel, cancel, false, |s, tx| { dismiss(s, tx); }).grow(1.))
                 .child(small_button("bookmark-remove-confirm", remove, l.tr("Confirm remove saved moment", "Confirmar la eliminación"), true, move |s, tx| {
@@ -206,10 +224,14 @@ fn confirmation(s: &State, id: u64) -> El {
                 }).grow(1.)));
     }
     let rename = l.tr("Rename", "Renombrar");
-    row().key("bookmark-options").w_full().gap(6.).pb(7.)
+    row().key("bookmark-options").w_full().gap(6.).padding(5.)
         .child(small_button(format!("bookmark-rename-{id}"), rename, rename, false, move |s, tx| {
-            let Some(name) = s.bookmark_entries().iter()
-                .find(|mark| mark.id == id).map(|mark| mark.label.clone()) else { return; };
+            let Some(mark) = s.bookmark_entries().iter().find(|mark| mark.id == id) else { return; };
+            let name = if automatic_name(&mark.label, &timestamp(mark.at_ms)) {
+                String::new()
+            } else {
+                mark.label.clone()
+            };
             reset_nested(s);
             s.bookmarks_ui.rename_id = Some(id);
             s.bookmarks_ui.rename_text = TextEdit::new(&name);
@@ -249,28 +271,32 @@ pub(crate) fn overlay(
     };
     let bottom = if phone { height - inset } else { desktop_bottom };
     let available = (bottom - inset).max(1.);
-    let marker_rows = s.bookmark_entries().len().min(5) as f32;
-    let nested_space = if s.bookmarks_ui.rename_id.is_some() {
-        94.
-    } else if s.bookmarks_ui.remove_id.is_some() {
-        70.
-    } else if s.bookmarks_ui.menu_id.is_some() {
-        48.
+    let entries = s.bookmark_entries();
+    let nested_id = s.bookmarks_ui.rename_id.or(s.bookmarks_ui.remove_id).or(s.bookmarks_ui.menu_id);
+    let editor = nested_id.and_then(|id| entries.iter().find(|mark| mark.id == id));
+    let condensed = available < 295. && editor.is_some();
+    let editor_height = if s.bookmarks_ui.rename_id.is_some() { 128. }
+        else if s.bookmarks_ui.remove_id.is_some() { 94. }
+        else if editor.is_some() { 54. }
+        else { 0. };
+    // Chrome + packed rows. Keep the active form outside the scroller so a partially
+    // visible row or a phone keyboard can't hide the focused editor or its buttons.
+    let list_height = if entries.is_empty() { 56. } else { 4. + 50. * entries.len().min(5) as f32 };
+    let desired = if condensed {
+        75. + editor_height
     } else {
-        0.
+        (if phone { 158. } else { 148. })
+            + list_height + if editor.is_some() { 7. + editor_height } else { 0. }
     };
-    // Keep a short list close to its content; reserve room for controls before scrolling.
-    let desired = (200. + 48. * marker_rows).max(225.) + nested_space;
     let h = available.min(desired).min(if phone { 408. } else { 392. });
     let y = (bottom - h).max(0.);
     let x = if phone { (width - w) * 0.5 } else {
         ((width + orbit_w) * 0.5 - w).clamp(inset, (width - inset - w).max(inset))
     };
-    let mut list = col().key("bookmarks-chronological").role("list")
+    let mut list = col().key(MOMENTS_SCROLL).role("list")
         .label(l.tr("Saved moments in time order", "Momentos guardados por tiempo"))
-        .w_full().min_h(0.).grow(1.).gap(4.).scroll(ScrollSpec::default());
-    let mut entries: Vec<_> = s.bookmark_entries().iter().collect();
-    entries.sort_unstable_by_key(|mark| (mark.at_ms, mark.id));
+        .w_full().min_h(0.).grow(1.).gap(4.).padding(4.).scroll(ScrollSpec::default());
+    // The validated store already returns chronological entries.
     if entries.is_empty() {
         list = list.child(
             label(l.tr("No saved moments yet. Use Bookmark here while listening.", "Todavía no hay momentos guardados. Usa Guardar momento mientras escuchas."), 13., 540., MUTED)
@@ -284,26 +310,29 @@ pub(crate) fn overlay(
         let expanded = s.bookmarks_ui.menu_id == Some(id)
             || s.bookmarks_ui.rename_id == Some(id)
             || s.bookmarks_ui.remove_id == Some(id);
-        let title = if mark.label.is_empty() {
-            format!("{} {at}", l.tr("Bookmark at", "Momento en"))
+        let untitled = automatic_name(&mark.label, &at);
+        let title = if untitled {
+            l.tr("Untitled moment", "Momento sin nombre")
         } else {
-            mark.label.clone()
+            &mark.label
         };
         let jump = feedback(
             row().key(format!("bookmark-jump-{id}")).role("button")
-                .label(format!("{} {at}: {title}", l.tr("Jump to", "Ir a")))
+                .label(if untitled { format!("{} {at}", l.tr("Jump to", "Ir a")) }
+                    else { format!("{} {at}: {title}", l.tr("Jump to", "Ir a")) })
                 .focusable(true).focus_ring(2., 1., c(ACCENT)).h(44.)
                 .grow(1.).min_w(0.).gap(7.).center_y().px(7.).radius(8.)
                 .hover(c(HOVER))
                 .child(el().size(7., 7.).radius(4.).shrink_by(0.).fill(c(if active { ACCENT } else { MILK })))
-                .child(label(at, 14., 700., if active { ACCENT } else { MILK })
-                    .font_features([(*b"tnum", 1)]).w(57.).shrink_by(0.))
-                .child(label(&title, 13., 600., PRIMARY).truncate_fade().grow(1.).min_w(0.))
+                .child(label(&at, 14., 700., if active { ACCENT } else { MILK })
+                    .font_features([(*b"tnum", 1)]).min_w(if w < 245. { 37. } else { 45. }).shrink_by(0.))
+                .child(label(title, 13., 600., if untitled { MUTED } else { PRIMARY })
+                    .truncate_fade().grow(1.).min_w(0.))
                 .on_press(move |s: &mut State| s.jump_playback_bookmark(id)),
         );
         let menu = small_button(
             format!("bookmark-menu-{id}"), "⋯",
-            format!("{} {title}", l.tr("Options for", "Opciones para")),
+            format!("{} {at}", l.tr("Moment options at", "Opciones del momento en")),
             false, move |s, tx| {
                 reset_nested(s);
                 if !expanded {
@@ -311,39 +340,55 @@ pub(crate) fn overlay(
                     tx.focus(format!("bookmark-rename-{id}"), true);
                 }
             },
-        ).expanded(expanded);
-        let mut item = col().role("listitem").w_full().gap(4.)
+        ).expanded(expanded).scroll_margin(4.);
+        let item = col().role("listitem").w_full().shrink_by(0.)
             .radius(10.).fill(c(if active { 0x342631 } else { 0x1a171f }))
             .border(1., c(if active { 0x674b52 } else { LINE }))
             .child(row().w_full().gap(4.).center_y().child(jump).child(menu));
-        if expanded {
-            item = item.child(confirmation(s, id).px(7.));
-        }
         list = list.child(item);
     }
 
     let heading = l.tr("Saved moments", "Momentos guardados");
+    let heading_size = if w < 245. {
+        if l == crate::preferences::Language::Spanish { 14. } else { 17. }
+    } else if phone { 22. } else { 25. };
     let mut panel = col().key("bookmarks-panel").role(if phone { "dialog" } else { "region" })
         .label(heading).size(w, h).gap(7.).padding(12.)
-        .transition(Transition::offset(0., if phone { 12. } else { 5. }).combined(Transition::opacity()))
+        // Keep the opening fade, but don't leave a ghost editor or stale focus ring
+        // over the shorter list when a named form is closed.
+        .instant_changes()
+        .enter_in_instant()
+        .transition(Transition::opacity())
         .transition_motion(motion::fade(0.2), Anim::INSTANT);
-    if phone {
+    if phone && !condensed {
         panel = panel.child(row().w_full().center().child(el().size(32., 3.).radius(3.).fill(c(MILK).alpha(0.40))));
     }
     let mut header = row().w_full().gap(8.).center_y();
-    if let Some(path) = s.local_audio.snapshot().path.as_deref() {
+    if w >= 292. && !condensed && let Some(path) = s.local_audio.snapshot().path.as_deref() {
         header = header.child(local_sleeve(s, path, 36., ink(&info.title)).shrink_by(0.).inert());
     }
+    let subtitle = if condensed && !s.bookmarks_ui.notice.is_empty() {
+        label(&s.bookmarks_ui.notice, 12., 650., ACCENT).key("bookmark-notice").role("status")
+    } else {
+        label(&info.title, 12., 550., MUTED)
+    };
     panel = panel.child(
         header.child(col().grow(1.).min_w(0.).gap(2.)
-            .child(display(heading, if phone { 22. } else { 25. }).truncate_fade())
-            .child(label(&info.title, 12., 550., MUTED).truncate_fade()))
+            .child(display(heading, heading_size).truncate_fade())
+            .child(subtitle.truncate_fade()))
             .child(small_button(CLOSE, "×", l.tr("Close saved moments", "Cerrar momentos guardados"), false, close)),
     );
-    panel = panel.child(list)
-        .child(label(&s.bookmarks_ui.notice, 12., 650., ACCENT)
-            .key("bookmark-notice").role("status").min_h(16.).wrap())
-        .child(row().w_full().gap(8.).center_y()
+    if !condensed {
+        panel = panel.child(list);
+    }
+    if let Some(mark) = editor {
+        panel = panel.child(confirmation(s, mark.id, &timestamp(mark.at_ms)));
+    }
+    let notice = label(&s.bookmarks_ui.notice, 12., 650., ACCENT)
+        .key("bookmark-notice").role("status").min_w(0.).truncate_fade();
+    if !condensed {
+        panel = panel.child(notice.min_h(15.))
+            .child(row().w_full().gap(8.).center_y()
             .child(small_button(
                 "bookmarks-play-toggle", if info.playing { "Ⅱ" } else { "▶" },
                 if info.playing { l.tr("Pause", "Pausar") } else { l.tr("Play", "Reproducir") },
@@ -353,6 +398,7 @@ pub(crate) fn overlay(
                 12., 650., PRIMARY).grow(1.).min_w(0.).truncate_fade())
             .child(label(if info.playing { l.tr("Playing", "Reproduciendo") } else { l.tr("Paused", "En pausa") },
                 11., 550., MUTED).truncate_fade()));
+    }
     let panel = smoky_glass(panel, 19., if phone { true } else { solid })
         .absolute(x, y).raise()
         .on_escape(|s: &mut State, tx| { dismiss(s, tx); });

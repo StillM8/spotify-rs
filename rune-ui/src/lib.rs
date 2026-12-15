@@ -354,7 +354,7 @@ fn window_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
             return true;
         }
         if s.queue_panel_open {
-            s.queue_panel_open = false;
+            queue_view::close(s, tx);
             return true;
         }
         if s.island_open {

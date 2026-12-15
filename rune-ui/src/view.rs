@@ -21,6 +21,12 @@ pub(crate) const ACCENT: u32 = 0xffc597;
 const ON_ACCENT: u32 = 0x28160e;
 const ERROR: u32 = 0xffc0b8;
 
+// Streaming has one additional status row beyond the compact local Orbit.
+const STREAM_PLAYER_WIDTH: f32 = 700.;
+const STREAM_PLAYER_HEIGHT: f32 = 144.;
+const STREAM_BOTTOM_GAP: f32 = 8.;
+const DESKTOP_PLAYER_BOTTOM: f32 = 17.;
+
 pub(crate) fn c(value: u32) -> Color {
     Color::srgb(value)
 }
@@ -253,9 +259,13 @@ pub fn render(s: &State, cx: &mut Cx<State>) -> El {
     } else {
         0.
     };
-    let queue_docked = !phone && s.queue_panel_open && s.local_audio.queue_session().is_some();
-    let content_width = width - 2. * inset - sidebar_width
-        - if queue_docked { 310. + nav::LIBRARY_DOCK_GAP } else { 0. };
+    let center_width = width - 2. * inset - sidebar_width;
+    let queue_docked = !phone
+        && s.queue_panel_open
+        && s.local_audio.queue_session().is_some()
+        && crate::queue_view::can_dock(center_width, nav::LIBRARY_DOCK_GAP);
+    let content_width = center_width
+        - if queue_docked { crate::queue_view::DOCK_WIDTH + nav::LIBRARY_DOCK_GAP } else { 0. };
     let compact = content_width < 880.;
     let reduce_glass = cx.system_reduced_transparency();
     let info = s.transport_info();
@@ -319,7 +329,7 @@ pub fn render(s: &State, cx: &mut Cx<State>) -> El {
         body = body.child(nav::dock(s));
     }
     let mut body = body.child(main);
-    if queue_docked && let Some(queue) = crate::queue_view::panel(s, width, height) {
+    if queue_docked && let Some(queue) = crate::queue_view::panel(s, width, height, false) {
         body = body.child(queue);
     }
     let mut page = col()
@@ -336,13 +346,23 @@ pub fn render(s: &State, cx: &mut Cx<State>) -> El {
     }
     if phone_tabs {
         if show_player {
-            page = page.child(el().h(if info.source == "server" { 124. } else { 64. + bookmark_space }).shrink_by(0.));
+            page = page.child(el().h(if info.source == "server" {
+                STREAM_PLAYER_HEIGHT + STREAM_BOTTOM_GAP
+            } else {
+                64. + bookmark_space
+            }).shrink_by(0.));
         }
         page = page.child(nav::phone_tabs(s));
     } else if show_player {
-        page = page.pb((if info.source == "server" { 139. } else if compact { 96. } else { 102. }) + bookmark_space);
+        page = page.pb((if info.source == "server" {
+            STREAM_PLAYER_HEIGHT + DESKTOP_PLAYER_BOTTOM + STREAM_BOTTOM_GAP
+        } else if compact {
+            96.
+        } else {
+            102.
+        }) + bookmark_space);
     }
-    let page = overlays(s, &info, page, width, height, inset, reduce_glass, docked, show_player, phone_tabs);
+    let page = overlays(s, &info, page, width, height, inset, reduce_glass, docked, show_player, phone_tabs, queue_docked);
     #[cfg(target_os = "android")]
     return col().w_full().h_full().pt(top).pr(right).pb(bottom).pl(left).fill(c(BG)).child(page);
     #[cfg(not(target_os = "android"))]
@@ -1088,14 +1108,15 @@ fn overlays(
     docked: bool,
     show_player: bool,
     phone_tabs: bool,
+    queue_docked: bool,
 ) -> El {
     let mut root =
         el().w_full()
             .h_full()
             .child(content)
             .key_layer(move |s: &mut State, event, tx| {
-                if s.queue_panel_open && event.key == rune::Key::Escape {
-                    s.queue_panel_open = false;
+                if queue_docked && s.queue_panel_open && event.key == rune::Key::Escape {
+                    crate::queue_view::close(s, tx);
                     return true;
                 }
                 if event.mods.shift && event.is_command('l') {
@@ -1115,11 +1136,15 @@ fn overlays(
             });
     let mut orbit_anchor = None;
     if show_player {
-        let base = if phone_tabs { inset + crate::navigation::PHONE_TABS_HEIGHT + 7. } else { 17. };
+        let base = if phone_tabs {
+            inset + crate::navigation::PHONE_TABS_HEIGHT + 7.
+        } else {
+            DESKTOP_PLAYER_BOTTOM
+        };
         let stream = s.server_stream_ui();
         let (w, h, player) = if let Some(stream) = stream {
-            let w = (width - 2. * inset).max(1.);
-            (w, 123., streaming_player(s, info, stream, w))
+            let w = (width - 2. * inset).clamp(1., STREAM_PLAYER_WIDTH);
+            (w, STREAM_PLAYER_HEIGHT, streaming_player(s, info, stream, w))
         } else {
             let w = (if s.island_open { 536_f32 } else { 464. })
                 .min(width - if phone_tabs { inset * 2. } else { 32. });
@@ -1146,12 +1171,9 @@ fn overlays(
                 .raise(),
         );
     }
-    if width < crate::navigation::PHONE_MAX_WIDTH
-        && let Some(panel) = crate::queue_view::panel(s, width, height)
-    {
+    if !queue_docked && let Some(panel) = crate::queue_view::panel(s, width, height, true) {
         root = root.child(el().key("local-queue-backdrop").w_full().h_full()
-            .absolute(0., 0.).fill(c(BG).alpha(0.52))
-            .on_press(|s: &mut State| s.queue_panel_open = false).raise()).child(panel);
+            .absolute(0., 0.).fill(c(BG).alpha(0.52)).raise()).child(panel);
     }
     if let Some((backdrop, panel)) = bookmark_view::overlay(
         s, info, width, height, inset, solid, orbit_anchor,
@@ -1170,7 +1192,8 @@ fn streaming_player(s: &State, info: &TransportInfo, ui: crate::server_session::
         .child(artwork(36., ink(ui.id)))
         .child(col().grow(1.).min_w(0.).gap(2.)
             .child(label(&info.title, 14., 730., PRIMARY).truncate_fade())
-            .child(label(&info.subtitle, 11., 530., MUTED).truncate_fade()));
+            .child(label(if width < 320. { "Home server" } else { &info.subtitle },
+                11., 530., MUTED).truncate_fade()));
     match ui.phase {
         Phase::Starting => {
             top = top.child(button("stream-cancel", "Cancel", false, |s| {
@@ -1218,12 +1241,12 @@ fn streaming_player(s: &State, info: &TransportInfo, ui: crate::server_session::
     } else if ui.phase.can_toggle() && !ui.seek_available {
         label("Seeking unavailable for this stream", 11., 520., MUTED).key("stream-unavailable")
     } else {
-        el().h(0.)
-    }.w_full().max_lines(1).truncate_fade();
+        el()
+    }.w_full().h(14.).shrink_by(0.).max_lines(1).truncate_fade();
     let timeline = stream_timeline(
         (width - 24.).max(1.), info.position_ms, ui.duration_ms.unwrap_or(0), ui.seek_limit_ms, marker
     );
-    col().key("stream-player").w(width).h(123.).padding(11.).gap(4.)
+    col().key("stream-player").w(width).h(STREAM_PLAYER_HEIGHT).padding(11.).gap(4.)
         .center_y().radius(15.).fill(c(CARD)).border(1., c(LINE))
         .child(top).child(status).child(hint).child(timeline)
 }
@@ -1234,7 +1257,7 @@ fn stream_timeline(width: f32, actual: u32, total: u32, limit: Option<u32>, targ
     let rail = (width - 2. * pad).max(1.);
     let x = |ms: u32| pad + rail * ms.min(total) as f32 / total.max(1) as f32;
     let done = x(actual);
-    let mut track = el().w_full().h(30.).min_w(0.)
+    let mut track = el().w_full().h(30.).shrink_by(0.).min_w(0.)
         .child(el().w(rail).h(4.).radius(2.).fill(c(LINE)).absolute(pad, 13.));
     if actual > 0 {
         track = track.child(el().w(done - pad).h(4.).radius(2.)
@@ -1358,8 +1381,11 @@ fn orbit_island(s: &State, info: &TransportInfo, width: f32, height: f32, solid:
             Playback::Next,
         ));
     let transport = transport.child(if info.source == "local" && s.local_audio.queue_owned() {
-        orbit_button("island-local-queue", "Open local queue", "queue", true, false,
-            |s| s.queue_panel_open = !s.queue_panel_open)
+        orbit_button(crate::queue_view::PLAYER_TRIGGER, "Open local queue", "queue", true, false, |_| {})
+            .expanded(s.queue_panel_open)
+            .on_press(|s: &mut State, tx: &mut rune::Tx| {
+                crate::queue_view::toggle(s, tx, crate::queue_view::PLAYER_TRIGGER);
+            })
     } else {
         orbit_button(
             "island-expand",
@@ -1459,8 +1485,7 @@ fn orbit_island(s: &State, info: &TransportInfo, width: f32, height: f32, solid:
             |s, value| { s.apply_transport(Playback::Seek(value)); },
         ).grow(1.).min_w(0.);
         if s.bookmark_available() && info.can_seek {
-            // Orbit sides are 16 each, timestamps 38 each, and two timeline gaps of 7.
-            seek = seek.child(bookmark_view::notches(s, info.duration_ms, (width - 122.).max(1.)));
+            seek = seek.child(bookmark_view::notches(s, info.duration_ms));
         }
         let timeline = row()
             .w_full()
@@ -1631,6 +1656,10 @@ pub(crate) fn orbit_icon(icon: &str, color: u32) -> El {
             &[[4., 5.], [14., 5.]], &[[4., 9.], [14., 9.]], &[[4., 13.], [12., 13.]],
         ],
         "open" => &[&[[7., 4.], [14., 4.], [14., 11.]], &[[14., 4.], [5., 13.]]],
+        "waiting" => &[
+            &[[9., 3.], [13.3, 4.7], [15., 9.], [13.3, 13.3], [9., 15.], [4.7, 13.3], [3., 9.], [4.7, 4.7], [9., 3.]],
+            &[[9., 5.8], [9., 9.], [11.5, 10.5]],
+        ],
         "details" => &[
             &[[9., 4.5], [9., 5.]],
             &[[9., 8.], [9., 14.]],
@@ -2399,8 +2428,11 @@ pub(crate) fn server_tracks(s: &State, tracks: &[crate::server::Track], hover_re
             && source.current_track.as_deref() == Some(track.id())
             && (audible || audio.loading));
         let playing = current && (info.playing || stream_phase == Some(Phase::Buffering));
-        let symbol = if playing { "pause" } else { "play" };
-        let verb = if playing {
+        let pending = matches!(stream_phase, Some(Phase::Starting | Phase::Seeking));
+        let symbol = if pending { "waiting" } else if playing { "pause" } else { "play" };
+        let verb = if pending {
+            stream_phase.expect("pending phase").label()
+        } else if playing {
             "Pause"
         } else if current && !matches!(stream_phase, Some(Phase::Failed | Phase::SeekFailed)) {
             "Resume"
@@ -2444,8 +2476,8 @@ pub(crate) fn server_tracks(s: &State, tracks: &[crate::server::Track], hover_re
                 format!("{verb}: {} by {}", track.title, track.artist),
                 symbol,
                 enabled,
-                current,
-                hover_reveal,
+                current && !pending,
+                hover_reveal && !pending,
                 play.clone(),
             ))
             .child(

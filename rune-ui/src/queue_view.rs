@@ -6,8 +6,36 @@ use crate::{
     transport::Action,
     view::{ACCENT, CARD, LINE, MUTED, PRIMARY, SIDE, button, c, ink, label, local_sleeve, orbit_icon},
 };
-use rune::{El, ScrollSpec, TextStyle, col, el, row, text_input};
+use rune::{El, ScrollSpec, TextStyle, Tx, col, el, row, text_input};
 use std::path::Path;
+
+pub(crate) const LOCAL_TRIGGER: &str = "local-queue-open";
+pub(crate) const PLAYER_TRIGGER: &str = "island-local-queue";
+const CLOSE: &str = "local-queue-close";
+
+pub(crate) fn toggle(s: &mut State, tx: &mut Tx, trigger: &'static str) {
+    if s.queue_panel_open {
+        close(s, tx);
+        return;
+    }
+    s.queue_focus_return = Some(trigger);
+    s.queue_panel_open = true;
+    tx.focus(CLOSE, true);
+}
+
+pub(crate) fn close(s: &mut State, tx: &mut Tx) {
+    s.queue_panel_open = false;
+    let trigger = s.queue_focus_return.take().unwrap_or(PLAYER_TRIGGER);
+    if s.local_audio.queue_owned() {
+        let trigger = if trigger == LOCAL_TRIGGER && s.page != Page::Local {
+            PLAYER_TRIGGER
+        } else {
+            trigger
+        };
+        tx.scroll_into_view(trigger);
+        tx.focus(trigger, true);
+    }
+}
 
 fn title(path: &Path) -> String {
     path.file_stem().or_else(|| path.file_name())
@@ -29,9 +57,11 @@ pub(crate) fn collections(s: &State) -> El {
             .child(button("local-shuffle-play", "Shuffle Play", true, |s| s.play_selected_collection(true)));
     }
     if s.local_audio.queue_owned() {
-        controls = controls.child(button("local-queue-open", "Queue", false, |s| {
-            s.queue_panel_open = !s.queue_panel_open;
-        }));
+        controls = controls.child(
+            button(LOCAL_TRIGGER, "Queue", false, |_| {})
+                .expanded(s.queue_panel_open)
+                .on_press(|s: &mut State, tx: &mut Tx| toggle(s, tx, LOCAL_TRIGGER))
+        );
     }
     section = section.child(controls);
     if count > 0 {
@@ -106,15 +136,22 @@ fn queue_line(s: &State, selection: Selection, key: &str, current: bool) -> El {
             .child(label(format!("Playlist slot {}", selection.slot + 1), 10., 530., MUTED)))
 }
 
-pub(crate) fn panel(s: &State, width: f32, height: f32) -> Option<El> {
+pub(crate) const DOCK_WIDTH: f32 = 310.;
+
+// Leave enough space for Play / Shuffle Play / Queue and the actual content.
+// The caller subtracts the Library dock and page insets before this test.
+pub(crate) fn can_dock(center_width: f32, gap: f32) -> bool {
+    center_width - DOCK_WIDTH - gap >= 370.
+}
+
+pub(crate) fn panel(s: &State, width: f32, height: f32, modal: bool) -> Option<El> {
     let q = s.local_audio.queue_session()?;
     if !s.queue_panel_open { return None; }
     let info = s.transport_info();
     let pending = q.plan(Direction::Next, false, false);
     let played = q.plan(Direction::Previous, false, false);
-    let phone = width < crate::navigation::PHONE_MAX_WIDTH;
-    let w = if phone { (width - 20.).max(1.) } else { 310. };
-    let h = if phone { (height - 65.).clamp(240., 484.) } else { (height - 145.).clamp(220., 526.) };
+    let w = if modal { (width - 20.).clamp(1., 580.) } else { DOCK_WIDTH };
+    let h = (height - 65.).clamp(240., 484.).min((height - 24.).max(1.));
     let mut list = col().key("local-queue-list").w_full().gap(4.).scroll(ScrollSpec::default()).grow(1.).min_h(0.);
     if let Some(current) = q.current() {
         list = list.child(label(if info.playing { "Now playing" } else { "Current · paused" }, 11., 630., ACCENT))
@@ -132,19 +169,25 @@ pub(crate) fn panel(s: &State, width: f32, height: f32) -> Option<El> {
     if !played.candidates().is_empty() {
         list = list.child(label(format!("Already played this round: {}", played.candidates().len()), 10., 540., MUTED));
     }
-    let panel = col().key("local-queue-panel").role("region").label("On-device queue")
+    let panel = col().key("local-queue-panel").role(if modal { "dialog" } else { "region" }).label("On-device queue")
         .w(w).shrink_by(0.).gap(9.).padding(11.).radius(15.).fill(c(SIDE)).border(1., c(LINE))
         .child(row().w_full().center_y().gap(6.)
             .child(label("Queue", 19., 720., PRIMARY).grow(1.))
-            .child(button("local-queue-close", "Close", false, |s| s.queue_panel_open = false)))
+            .child(button(CLOSE, "Close", false, |_| {})
+                .focus_ring(2., 1., c(ACCENT)).on_press(close)))
         .child(row().w_full().center_y().gap(7.)
             .child(orbit_icon("shuffle", ACCENT))
             .child(button("local-queue-shuffle", if q.shuffle() { "Shuffle on" } else { "Shuffle off" },
-                q.shuffle(), |s| { s.apply_transport(Action::Shuffle); }))
+                q.shuffle(), |s| { s.apply_transport(Action::Shuffle); })
+                .focus_ring(2., 1., c(ACCENT)))
             .child(label(match info.repeat {
                 "one" => "Repeat one", "all" => "Repeat all", _ => "Repeat off",
             }, 10., 540., MUTED)))
         .child(list);
-    Some(if phone { panel.h(h).absolute(10., (height - h - 12.).max(0.)).raise() }
-         else { panel.h_full().min_h(0.) })
+    Some(if modal {
+        panel.h(h).absolute(((width - w) / 2.).max(0.), (height - h - 12.).max(0.)).raise()
+            .modal_tx(true, close)
+    } else {
+        panel.h_full().min_h(0.)
+    })
 }

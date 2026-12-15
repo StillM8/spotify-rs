@@ -2,7 +2,7 @@
 
 Sillypee stays free and shares one core across desktop and Android. Local and home-server playback must work without Spotify. A release check records what ran, the exact build or fixture revision, and whether it used synthetic data, a real server, an emulator, or a physical device. A green unit test never substitutes for a device run.
 
-The [feature parity reference](feature-parity.md) holds the wider research backlog, upstream references and proposed test scenarios. Those are not all prerequisites for the next release.
+The [feature parity reference](feature-parity.md) holds the wider research backlog, upstream references and proposed test scenarios. Those are not all prerequisites for the next release. Use the [native visual QA sweep](visual-qa.md) for user-facing changes before release.
 
 ## 1. Home-server playback that starts promptly and stops cleanly
 

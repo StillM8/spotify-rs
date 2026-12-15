@@ -351,6 +351,9 @@ fn crossfade(s: &State, width: f32) -> El {
     let dragging = s.scrub.is_some_and(|(key, _)| key == FADE_SLIDER);
     let l = s.preferences.language;
     row()
+        // The focus ring extends 3 points beyond the slider. When this
+        // control stacks flush left, leave clearance inside the scroll clip.
+        .pl(if width < 590. { 4. } else { 0. })
         .center_y()
         .gap(8.)
         .child(
@@ -512,6 +515,28 @@ fn track_transitions(s: &State, width: f32) -> El {
     }
 }
 
+fn bitrate_choices(width: f32, current: Bitrate) -> El {
+    let options = [
+        ("auto", "Auto", Bitrate::Auto),
+        ("normal", "96 kbps", Bitrate::Normal),
+        ("high", "160 kbps", Bitrate::High),
+        ("very-high", "320 kbps", Bitrate::VeryHigh),
+    ];
+    let row = |options: &[(&'static str, &'static str, Bitrate)]| {
+        segmented("settings-bitrate", current, options, |p, v| p.bitrate = v)
+    };
+    // The single row needs ~267 logical points in the default font. Leave
+    // room for the focus ring and font differences at maximum interface zoom.
+    if width < 280. {
+        col()
+            .gap(4.)
+            .child(row(&options[..2]))
+            .child(row(&options[2..]))
+    } else {
+        row(&options)
+    }
+}
+
 fn playback(s: &State, width: f32) -> El {
     let p = &s.preferences;
     let l = p.language;
@@ -539,10 +564,7 @@ fn playback(s: &State, width: f32) -> El {
         .child(section(l.tr("Spotify Premium", "Spotify Premium")))
         .child(setting(width, l.tr("Streaming quality", "Calidad de transmisión"),
             l.tr("Applies next time the in-app player starts. Auto uses 160 kbps.", "Se aplica la próxima vez que se inicia el reproductor. Auto usa 160 kbps."),
-            segmented("settings-bitrate", p.bitrate, &[
-                ("auto", "Auto", Bitrate::Auto), ("normal", "96 kbps", Bitrate::Normal),
-                ("high", "160 kbps", Bitrate::High), ("very-high", "320 kbps", Bitrate::VeryHigh),
-            ], |p, v| p.bitrate = v)))
+            bitrate_choices(width, p.bitrate)))
 }
 
 fn amount(bytes: u64) -> String {
