@@ -176,7 +176,7 @@ impl State {
 
     pub fn control_snapshot(&self) -> serde_json::Value {
         let info = self.transport_info();
-        // Integration clients get only sillypee-owned playback, not Spotify account or catalog data.
+        // Integration clients get only Sillypee-owned playback, not Spotify account or catalog data.
         if info.source == "spotify" {
             return serde_json::json!({
                 "version": 1, "source": "idle", "title": "", "subtitle": "",
@@ -355,7 +355,7 @@ impl State {
 
     pub fn login(&mut self) {
         if self.local_only {
-            self.status = "Relaunch sillypee without --local-file to sign in to Spotify.".into();
+            self.status = "Relaunch Sillypee without --local-file to sign in to Spotify.".into();
             return;
         }
         if self.logging_in || self.demo {

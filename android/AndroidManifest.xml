@@ -15,7 +15,7 @@
     <uses-permission android:name="android.permission.WAKE_LOCK" />
 
     <application
-        android:label="sillypee"
+        android:label="Sillypee"
         android:name=".RuneMusicApplication"
         android:icon="@drawable/rune_music"
         android:allowBackup="false"

@@ -1,4 +1,4 @@
-# sillypee progressive home-server release gate (Linux desktop)
+# Sillypee progressive home-server release gate (Linux desktop)
 
 This is a reproducible **acceptance test**, not a claim that the feature passes.
 The supplied loopback OpenSubsonic fixture has generated sine tones, no customer data,
@@ -6,10 +6,10 @@ and disposable credentials. It supports both legacy Server Search and current
 Explore → My server. This gate measures output PCM, not a UI progress slider.
 
 Requirements: Python 3.9+ (3.12 exercised), FFmpeg with FLAC/lavfi, ALSA, and a
-working display/renderer for the actual sillypee binary under test. No Spotify login.
-Do not use a demo scene; the harness creates a private temporary sillypee profile.
+working display/renderer for the actual Sillypee binary under test. No Spotify login.
+Do not use a demo scene; the harness creates a private temporary Sillypee profile.
 Do not point the test at a real account/server. A test started with `--rune`
-stops its own sillypee process when finished.
+stops its own Sillypee process when finished.
 
 ```sh
 python3 qa/streaming/measure.py --self-test
@@ -19,16 +19,16 @@ python3 qa/streaming/measure.py --case stall --rune /path/to/spotify-rune
 python3 qa/streaming/measure.py --case replace --rune /path/to/spotify-rune
 ```
 
-The harness prints the fixture URL. In sillypee, enter that exact URL and a disposable
+The harness prints the fixture URL. In Sillypee, enter that exact URL and a disposable
 username/password (e.g. `fixture` / `fixture-pass`), connect, then select the printed
 track. For **replace**, wait for the prompt and click **Replacement track** while the
 original HTTP response is stalled; don't stop first. Follow the printed controls
-rather than entering test secrets into your normal sillypee profile.
+rather than entering test secrets into your normal Sillypee profile.
 
 - **Steady**: 135 seconds of FLAC musical time sent over ~114 wall seconds.
   Prove first 440 Hz decoded samples within 12 seconds and before the server writes
   its full response, then 1320 Hz PCM at or after 92 wall seconds with the response
-  still open. Issue the authenticated sillypee Stop action. The server must observe
+  still open. Issue the authenticated Sillypee Stop action. The server must observe
   the peer socket close during the following 3 seconds, with bytes remaining.
 - **Stall**: send a decodable prefix then stall the live connection. Verify first
   samples and Stop before the stall ends, with the same actual socket close gate.
@@ -40,7 +40,7 @@ rather than entering test secrets into your normal sillypee profile.
 - **PCM**: capture via a private, paced silent ALSA FIFO. It tests actual decoded
   output and stop timing, not subjective sound quality or Android output.
 - **Self-tests**: FFmpeg is only a reference decoder to calibrate the harness.
-  Even a long self-test passing does not mark sillypee, Navidrome, gonic, or Android as
+  Even a long self-test passing does not mark Sillypee, Navidrome, gonic, or Android as
   verified. Real Navidrome/gonic, profile switching, malformed/failed network
   responses, explicit download/offline, and seek/reconnect are separate gates.
 
@@ -49,7 +49,7 @@ body counts, late marker timestamp, and peer-close delay in release evidence.
 
 ## Real server browse and byte-for-byte download
 
-These tests exercise sillypee against a newly created loopback server with a
+These tests exercise Sillypee against a newly created loopback server with a
 generated FLAC and a temporary database. They verify browsing, separation
 from the metadata catalog, and an explicit download matching the original bytes
 with server-side auto-transcode disabled. They do not verify playback or seek.

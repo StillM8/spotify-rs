@@ -34,7 +34,7 @@ pub struct Credit {
     pub name: String,
 }
 
-/// An instruction for sillypee to draw a local, illustrated sleeve. Not a URL or an image file.
+/// An instruction for Sillypee to draw a local, illustrated sleeve. Not a URL or an image file.
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct Cover {
@@ -142,7 +142,7 @@ impl Catalog {
             )
         })?;
         if doc.version != 1 {
-            return Err("sillypee supports catalog format version 1.".into());
+            return Err("Sillypee supports catalog format version 1.".into());
         }
         if !valid_text(&doc.name, 100) || doc.entries.len() > MAX_ENTRIES {
             return Err("Use a catalog name and at most 4096 entries.".into());
@@ -489,7 +489,7 @@ mod tests {
     fn bundled_examples_are_valid_and_searchable() {
         let catalog = Catalog::bundled().unwrap();
         assert!(catalog.is_illustrative());
-        assert_eq!(catalog.name(), "sillypee Sample Catalog");
+        assert_eq!(catalog.name(), "Sillypee Sample Catalog");
         assert!(catalog.entries().len() >= 8);
         assert_eq!(catalog.search("audiobook").len(), 3);
         assert!(catalog.entries().iter().all(|e| e.cover.is_some()));

@@ -278,8 +278,8 @@ fn display(s: &State, width: f32) -> El {
             width,
             l.tr("Language", "Idioma"),
             l.tr(
-                "Changes sillypee’s controls and navigation.",
-                "Cambia los controles y la navegación de sillypee.",
+                "Changes Sillypee’s controls and navigation.",
+                "Cambia los controles y la navegación de Sillypee.",
             ),
             segmented(
                 "settings-language",
@@ -433,7 +433,7 @@ fn playback(s: &State, width: f32) -> El {
                 ("vocal", l.tr("Vocal", "Voz"), EqualizerPreset::Vocal),
             ], |p, v| p.equalizer = v)))
         .child(setting(width, l.tr("Bypass EQ for FLAC", "Omitir EQ para FLAC"),
-            l.tr("Skip sillypee’s EQ on lossless files. Crossfade and the system mixer can still alter output.", "Omite el EQ de sillypee en archivos sin pérdidas. El fundido y el mezclador aún pueden alterar la salida."),
+            l.tr("Skip Sillypee’s EQ on lossless files. Crossfade and the system mixer can still alter output.", "Omite el EQ de Sillypee en archivos sin pérdidas. El fundido y el mezclador aún pueden alterar la salida."),
             switch(l, "settings-lossless", p.lossless_bypass, |p, v| p.lossless_bypass = v)))
         .child(section(l.tr("Spotify Premium", "Spotify Premium")))
         .child(setting(width, l.tr("Streaming quality", "Calidad de transmisión"),
@@ -509,8 +509,8 @@ fn privacy(s: &State, width: f32) -> El {
             width,
             l.tr("Referenced files", "Archivos referenciados"),
             l.tr(
-                "Your original files aren’t copied into sillypee.",
-                "sillypee no copia tus archivos originales.",
+                "Your original files aren’t copied into Sillypee.",
+                "Sillypee no copia tus archivos originales.",
             ),
             stat(amount(linked_bytes)),
         ))

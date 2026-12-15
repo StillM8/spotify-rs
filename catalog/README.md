@@ -1,8 +1,8 @@
-# sillypee catalog snapshots
+# Sillypee catalog snapshots
 
 A portable **metadata-only** index for recordings. The catalog does not host, download, share,
 or locate original audio. An entry can be visible here even when the listener has no playable
-copy. sillypee uses an explicitly linked local file or the listener’s existing, authorized playback
+copy. Sillypee uses an explicitly linked local file or the listener’s existing, authorized playback
 source. These snapshots are not a marketplace checkout service or a hosted discovery backend.
 
 ## Files
@@ -12,7 +12,7 @@ source. These snapshots are not a marketplace checkout service or a hosted disco
   invented industry identifiers.
 - [examples/pink-moon.json](examples/pink-moon.json) is a real, metadata-only sample. See the [source and plugin design](../docs/catalog-and-source-plugins.md).
 - [schema.json](schema.json) is the JSON Schema for version 1. The Rust loader additionally
-  enforces a 2 MiB UTF-8 limit, 4096 entries, unique sillypee IDs, and short, nonblank, control-free
+  enforces a 2 MiB UTF-8 limit, 4096 entries, unique Sillypee IDs, and short, nonblank, control-free
   text. Unknown fields are rejected. Schema users should write canonical uppercase ISRC values
   and hyphenated MBIDs. The Rust loader additionally accepts common printed ISRC spelling and
   normalizes it.
@@ -28,8 +28,8 @@ the primary artist/creator and release/book titles for browsing and search. The 
 **release_date** accepts YYYY, YYYY-MM, or YYYY-MM-DD; use only the precision supplied by the
 source. The optional **track_position** is a one-based order across the edition’s discs.
 
-**Cover** is optional. Its palette (0–4) and description specify an illustration drawn by sillypee,
-not an actual album jacket. sillypee can show a fallback sleeve when no palette is supplied. The
+**Cover** is optional. Its palette (0–4) and description specify an illustration drawn by Sillypee,
+not an actual album jacket. Sillypee can show a fallback sleeve when no palette is supplied. The
 index does not accept remote image links, image blobs, audio, credentials, personal paths, or
 instructions asking the app to open sites. Do not submit private listening history, copyrighted
 artwork, or copied service metadata unless you have the rights and permission to distribute it.
@@ -39,8 +39,8 @@ artwork, or copied service metadata unless you have the rights and permission to
 The optional **mbid** is the [MusicBrainz recording identifier](https://musicbrainz.org/doc/Recording),
 not a release or work ID. **isrc**, if known, is the recording's
 [International Standard Recording Code](https://isrc.ifpi.org/isrc-standard/isrc-structure).
-Assign neither from a title alone. sillypee first checks known IDs and refuses conflicting or
+Assign neither from a title alone. Sillypee first checks known IDs and refuses conflicting or
 ambiguous results. With no IDs supplied, an unambiguous normalized title **and** artist may
 yield a *suggestion*, not an automatic link; different editions with the same display names
-stay ambiguous. This is metadata matching, not acoustic fingerprinting. sillypee does not make live
+stay ambiguous. This is metadata matching, not acoustic fingerprinting. Sillypee does not make live
 requests to MusicBrainz, IFPI, or any other catalog to perform a match.

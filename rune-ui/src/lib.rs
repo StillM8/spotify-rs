@@ -237,7 +237,7 @@ pub fn start() {
             }),
         ],
         ..AppSpec::new(
-            "sillypee",
+            "Sillypee",
             profile_runtime::startup_dimensions(),
             initial_state,
             view::render,

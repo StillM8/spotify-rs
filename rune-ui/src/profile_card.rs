@@ -35,7 +35,7 @@ struct CardWire {
     top_tracks: Vec<ProfileHighlight>,
 }
 
-/// A recipient can read this file without signing in or connecting to sillypee or Spotify.
+/// A recipient can read this file without signing in or connecting to Sillypee or Spotify.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProfileCard(CardWire);
 
@@ -94,9 +94,9 @@ impl ProfileCard {
         }
         // Parser errors may contain a fragment of untrusted pasted text; never echo it.
         let wire: CardWire = serde_json::from_str(encoded)
-            .map_err(|_| "This is not a valid sillypee listening card.".to_owned())?;
+            .map_err(|_| "This is not a valid Sillypee listening card.".to_owned())?;
         if wire.kind != KIND || wire.version != VERSION {
-            return Err("This sillypee listening card version isn’t supported.".into());
+            return Err("This Sillypee listening card version isn’t supported.".into());
         }
         if wire.top_artists.len() > MAX_HIGHLIGHTS || wire.top_tracks.len() > MAX_HIGHLIGHTS {
             return Err(format!(

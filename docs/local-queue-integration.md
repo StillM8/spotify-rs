@@ -1,4 +1,4 @@
-# sillypee local queue: implementation gate
+# Sillypee local queue: implementation gate
 
 **Available:** `rune-ui/src/queue_order.rs` is a std-only ordering primitive for one immutable occurrence list. A caller supplies a stable per-list tag, a fixed seed and a count; a selection is `(shuffle cycle, original slot)`. Anchor and current slot are not inferred from a filename. Planning previews fallback choices without changing cursor; commit only acknowledges the actual successful worker activation. A selected shuffle start is anchored in the initial cycle. Repeat All generates fresh deterministic permutations without an immediate occurrence repeat at cycle boundaries; Previous traverses the same prior permutations. Two entries must alternate to satisfy that rule. A queue with the same audio file in two different slots can intentionally play that file twice; the no-repeat rule applies to occurrences, not deduplicating a playlist.
 

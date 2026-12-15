@@ -146,7 +146,7 @@ impl Profiles {
         self.change(false, move |index, base| {
             if index.profiles.len() >= MAX_PROFILES {
                 return Err(format!(
-                    "sillypee supports up to {MAX_PROFILES} local profiles."
+                    "Sillypee supports up to {MAX_PROFILES} local profiles."
                 ));
             }
             if name_exists(index, &name, None) {

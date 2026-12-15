@@ -67,7 +67,7 @@ impl Session {
             0
         };
         let title = if state.display_title.is_empty() {
-            "sillypee"
+            "Sillypee"
         } else {
             &state.display_title
         };

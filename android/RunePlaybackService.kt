@@ -34,7 +34,7 @@ class RunePlaybackService : Service() {
     private var focused = false
     internal var owner = 0L
         private set
-    private var title = "sillypee"
+    private var title = "Sillypee"
     private var duration = 0L
     private var state = PlaybackState.STATE_BUFFERING
     private var playing = false
@@ -54,11 +54,11 @@ class RunePlaybackService : Service() {
         app.playback = this
         manager = getSystemService(NotificationManager::class.java)
         audio = getSystemService(AudioManager::class.java)
-        manager.createNotificationChannel(NotificationChannel(CHANNEL, "sillypee playback", NotificationManager.IMPORTANCE_LOW))
+        manager.createNotificationChannel(NotificationChannel(CHANNEL, "Sillypee playback", NotificationManager.IMPORTANCE_LOW))
         val launch = packageManager.getLaunchIntentForPackage(packageName)!!
         launch.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
         openApp = PendingIntent.getActivity(this, 0, launch, PendingIntent.FLAG_IMMUTABLE)
-        media = MediaSession(this, "sillypee playback").apply {
+        media = MediaSession(this, "Sillypee playback").apply {
             setSessionActivity(openApp)
             setCallback(object : MediaSession.Callback() {
                 override fun onPlay() { command(PLAY) }
@@ -107,7 +107,7 @@ class RunePlaybackService : Service() {
         owner = requested
         playing = false
         lastNotification = null
-        title = "sillypee"
+        title = "Sillypee"
         duration = 0L
         syncState(PlaybackState.STATE_BUFFERING, 0, false)
         media.isActive = true
@@ -183,7 +183,7 @@ class RunePlaybackService : Service() {
             app.main.postDelayed(expire, PAUSE_GRACE_MS)
         }
         val updateMetadata = title != track || duration != length || lastNotification == null
-        title = track.ifBlank { "sillypee" }
+        title = track.ifBlank { "Sillypee" }
         duration = length
         if (updateMetadata) {
             val data = MediaMetadata.Builder().putString(MediaMetadata.METADATA_KEY_TITLE, title)
@@ -212,7 +212,7 @@ class RunePlaybackService : Service() {
         val stop = notificationAction(ACTION_STOP, 2, "Stop", android.R.drawable.ic_menu_close_clear_cancel)
         val button = if (playing) notificationAction(ACTION_PAUSE, 1, "Pause", android.R.drawable.ic_media_pause)
             else notificationAction(ACTION_PLAY, 3, "Play", android.R.drawable.ic_media_play)
-        return Notification.Builder(this, CHANNEL).setContentTitle(title).setContentText("sillypee")
+        return Notification.Builder(this, CHANNEL).setContentTitle(title).setContentText("Sillypee")
             .setSmallIcon(android.R.drawable.ic_media_play).setContentIntent(openApp)
             .setOngoing(playing || state == PlaybackState.STATE_BUFFERING).setOnlyAlertOnce(true)
             .setVisibility(Notification.VISIBILITY_PRIVATE).setCategory(Notification.CATEGORY_TRANSPORT)
