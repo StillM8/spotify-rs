@@ -162,6 +162,12 @@ pub fn start() {
                 s.settings_tab = settings_view::SettingsTab::Playback;
                 s.navigate(state::Page::Settings);
             }),
+            ("settings-gapless", |s| {
+                s.demo = true;
+                s.preferences.set_transition_mode(preferences::TransitionMode::Gapless);
+                s.settings_tab = settings_view::SettingsTab::Playback;
+                s.navigate(state::Page::Settings);
+            }),
             ("settings-es", |s| {
                 s.demo = true;
                 s.preferences.language = preferences::Language::Spanish;
@@ -751,10 +757,43 @@ mod navigation_tests {
         s.settings_tab = settings_view::SettingsTab::Playback;
         let mut rt = Runtime::new(s, view::render, (1140.0, 760.0), env);
         rt.frame(0.);
+        use preferences::TransitionMode::*;
+        assert!(rt.find("settings-crossfade").is_none());
+        click(&mut rt, "settings-transition-crossfade");
+        assert_eq!(rt.state.preferences.active_crossfade_seconds(), 5);
         click(&mut rt, "settings-crossfade");
-        assert_eq!(rt.state.preferences.crossfade_seconds, 6);
-        click(&mut rt, "settings-crossfade-off");
-        assert_eq!(rt.state.preferences.crossfade_seconds, 0);
+        let length = rt.state.preferences.active_crossfade_seconds();
+        assert!((1..=12).contains(&length));
+        assert_ne!(length, 5);
+        click(&mut rt, "settings-transition-gapless");
+        assert_eq!(rt.state.preferences.transition_mode(), Gapless);
+        assert_eq!(rt.state.preferences.active_crossfade_seconds(), 0);
+        assert!(rt.find("settings-crossfade").is_none());
+        click(&mut rt, "settings-transition-standard");
+        assert_eq!(rt.state.preferences.transition_mode(), Standard);
+        assert_eq!(rt.state.preferences.active_crossfade_seconds(), 0);
+        click(&mut rt, "settings-transition-crossfade");
+        assert_eq!(rt.state.preferences.active_crossfade_seconds(), length);
+    }
+
+    #[test]
+    fn gapless_settings_fit_a_narrow_touch_layout() {
+        let mut s = State::new();
+        s.demo = true;
+        s.navigate(Page::Settings);
+        s.settings_tab = settings_view::SettingsTab::Playback;
+        let mut rt = Runtime::new(s, view::render, (320., 700.), Env::new(true, 1.0));
+        rt.set_touch_controls(true);
+        rt.frame(0.);
+        click(&mut rt, "settings-transition-gapless");
+        assert_eq!(rt.state.preferences.transition_mode(), preferences::TransitionMode::Gapless);
+        for id in ["standard", "gapless", "crossfade"] {
+            let key = format!("settings-transition-{id}");
+            let (x, y) = rt.find(&key).unwrap();
+            assert!(x > 8. && x < 312. && y > 0. && y < 640., "{key} at {x},{y}");
+        }
+        click(&mut rt, "settings-transition-crossfade");
+        assert!(rt.find("settings-crossfade").is_some());
     }
 
     #[test]

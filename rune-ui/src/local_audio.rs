@@ -3,6 +3,8 @@
 
 #[path = "local_eq.rs"]
 mod local_eq;
+#[path = "local_gapless.rs"]
+mod local_gapless;
 #[cfg(target_os = "android")]
 use crate::android_output::Output as OutputStream;
 use crate::{
@@ -21,10 +23,11 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc,
+        atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc::{self, Receiver, RecvTimeoutError, Sender},
     },
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -58,6 +61,9 @@ pub struct LocalAudio {
     queue_owned: bool,
     confirmed_queue: Option<Arc<QueueSession>>,
     sent_queue_modes: Option<(bool, QueueModes)>,
+    gapless_enabled: bool,
+    handoff_epoch: Arc<AtomicU64>,
+    requested_revision: Arc<AtomicU64>,
     #[cfg(target_os = "android")]
     pub(crate) wake: Option<rune::Waker>,
 }
@@ -110,6 +116,8 @@ pub(crate) enum Command {
     OpenQueue(u64, QueueSession, bool, QueueModes),
     QueueSettings(u64, bool, QueueModes),
     MoveQueue(u64, Direction),
+    Gapless(bool),
+    Stamped(u64, Box<Command>),
     StopGeneration(u64),
     Plan(NextPlan),
     #[cfg(target_os = "android")]
@@ -130,6 +138,19 @@ impl LocalAudio {
     /// Apply the EQ to future samples without reopening or restarting playback.
     pub fn configure_eq(&self, preset: EqPreset, bypass_flac: bool) {
         self.equalizer.set(preset, bypass_flac);
+    }
+
+    /// Only compatible worker-owned local FLAC occurrences can be joined.
+    /// A nonzero crossfade takes precedence, and an already playing ordinary
+    /// source is never restarted just to enable the next boundary.
+    pub(crate) fn set_gapless(&mut self, enabled: bool) {
+        if self.gapless_enabled == enabled {
+            return;
+        }
+        self.gapless_enabled = enabled;
+        if self.worker.is_some() {
+            self.send(Command::Gapless(enabled));
+        }
     }
 
     pub fn open(&mut self, path: impl Into<PathBuf>) {
@@ -322,8 +343,8 @@ impl LocalAudio {
             {
                 let changed =
                     snapshot != self.snapshot || queue_changed(&self.confirmed_queue, &queue);
+                self.queue_owned = queue.is_some() || (snapshot.loading && self.queue_owned);
                 self.snapshot = snapshot;
-                self.queue_owned = queue.is_some();
                 self.confirmed_queue = queue;
                 return changed;
             }
@@ -337,8 +358,8 @@ impl LocalAudio {
                 Ok((revision, snapshot, queue)) if revision == self.file_revision => {
                     changed |=
                         snapshot != self.snapshot || queue_changed(&self.confirmed_queue, &queue);
+                    self.queue_owned = queue.is_some() || (snapshot.loading && self.queue_owned);
                     self.snapshot = snapshot;
-                    self.queue_owned = queue.is_some();
                     self.confirmed_queue = queue;
                 }
                 Ok(_) => {}
@@ -353,6 +374,32 @@ impl LocalAudio {
     }
 
     fn send(&mut self, command: Command) {
+        if let Command::Open(id, _) | Command::OpenQueue(id, ..) | Command::StopGeneration(id) =
+            &command
+        {
+            self.requested_revision.store(*id, Ordering::Release);
+        }
+        // Invalidate at request time, not when the audio worker eventually
+        // dequeues the command. The sample source can be ahead of the UI.
+        let command = if matches!(
+            &command,
+            Command::Open(..)
+                | Command::OpenQueue(..)
+                | Command::QueueSettings(..)
+                | Command::MoveQueue(..)
+                | Command::Gapless(..)
+                | Command::StopGeneration(..)
+                | Command::Seek(..)
+                | Command::SeekRelative(..)
+        ) {
+            let epoch = self
+                .handoff_epoch
+                .fetch_add(1, Ordering::AcqRel)
+                .wrapping_add(1);
+            Command::Stamped(epoch, Box::new(command))
+        } else {
+            command
+        };
         if self.worker.is_none() {
             let (commands, rx) = mpsc::channel();
             #[cfg(not(target_os = "android"))]
@@ -366,13 +413,25 @@ impl LocalAudio {
             #[cfg(target_os = "android")]
             let wake = self.wake.clone();
             let eq = self.equalizer.clone();
+            let gapless = self.gapless_enabled;
+            let epoch = Arc::clone(&self.handoff_epoch);
+            let requested_revision = Arc::clone(&self.requested_revision);
             if let Err(e) = thread::Builder::new()
                 .name("local-audio".into())
                 .spawn(move || {
                     #[cfg(target_os = "android")]
-                    audio_worker(rx, tx, eq, session, wake);
+                    audio_worker(
+                        rx,
+                        tx,
+                        eq,
+                        gapless,
+                        epoch,
+                        requested_revision,
+                        session,
+                        wake,
+                    );
                     #[cfg(not(target_os = "android"))]
-                    audio_worker(rx, tx, eq);
+                    audio_worker(rx, tx, eq, gapless, epoch, requested_revision);
                 })
             {
                 self.failed(format!("Couldn’t start local audio: {e}"));
@@ -397,6 +456,15 @@ impl LocalAudio {
         self.snapshot.seekable = false;
         self.snapshot.ended = false;
         self.snapshot.error = Some(error);
+    }
+}
+
+impl Drop for LocalAudio {
+    fn drop(&mut self) {
+        // Dropping or parking a profile cancels file preparation even before
+        // the old worker observes its channel closing or Android retires it.
+        self.handoff_epoch.fetch_add(1, Ordering::AcqRel);
+        self.requested_revision.fetch_add(1, Ordering::AcqRel);
     }
 }
 
@@ -425,11 +493,15 @@ struct Deck {
     sink: Sink,
     info: AudioSnapshot,
     offset: Duration,
+    gapless: Option<Arc<local_gapless::Segment>>,
 }
 
 impl Deck {
     fn position(&self) -> Duration {
-        self.offset.saturating_add(self.sink.get_pos())
+        self.gapless.as_ref().map_or_else(
+            || self.offset.saturating_add(self.sink.get_pos()),
+            |segment| segment.position(),
+        )
     }
 }
 
@@ -437,6 +509,27 @@ struct Blend {
     next: Deck,
     start: Duration,
     length: Duration,
+}
+
+struct GaplessJob {
+    epoch: u64,
+    info: AudioSnapshot,
+    ready: Receiver<Option<Arc<local_gapless::Segment>>>,
+}
+
+struct GaplessPending {
+    info: AudioSnapshot,
+    segment: Arc<local_gapless::Segment>,
+}
+
+struct GaplessOpen {
+    queue: QueueSession,
+    deadline: Instant,
+    paused: bool,
+    modes: QueueModes,
+    selected: Selection,
+    epoch: u64,
+    ready: Receiver<Option<Arc<local_gapless::Segment>>>,
 }
 
 #[derive(Default)]
@@ -452,6 +545,18 @@ struct Engine {
     queue_modes: QueueModes,
     queue_plan: Option<Plan>,
     queue_candidates: VecDeque<Selection>,
+    gapless_enabled: bool,
+    handoff_epoch: Arc<AtomicU64>,
+    requested_revision: Arc<AtomicU64>,
+    plan_epoch: u64,
+    opening: Option<GaplessOpen>,
+    gapless_attempted: bool,
+    gapless_job: Option<GaplessJob>,
+    gapless_pending: Option<GaplessPending>,
+    gapless_ready: Option<GaplessPending>,
+    gapless_busy: Arc<AtomicBool>,
+    // Ensure the callback never owns the last reference during a seek/stop.
+    retired_pcm: Vec<Arc<local_gapless::Segment>>,
     #[cfg(target_os = "android")]
     loop_order: Vec<PathBuf>,
     fade_for: Duration,
@@ -520,6 +625,16 @@ impl Engine {
     }
 
     fn deck(&mut self, p: Prepared, eq: &EqControl, gain: f32) -> Result<Deck, String> {
+        self.deck_with_pcm(p, eq, gain, None)
+    }
+
+    fn deck_with_pcm(
+        &mut self,
+        p: Prepared,
+        eq: &EqControl,
+        gain: f32,
+        gapless: Option<Arc<local_gapless::Segment>>,
+    ) -> Result<Deck, String> {
         if self.stream.is_none() {
             #[cfg(target_os = "android")]
             let stream = OutputStream::open()?;
@@ -537,19 +652,31 @@ impl Engine {
         // occurrence commit and the caller's initial play/pause decision.
         sink.pause();
         sink.set_volume(gain);
-        sink.append(Equalized::new(
-            p.source,
-            eq.clone(),
-            p.info.format == "FLAC",
-        ));
+        let mut info = p.info;
+        if let Some(segment) = &gapless {
+            info.duration = Some(segment.duration());
+            let continuous = local_gapless::Continuous::new(
+                Arc::clone(segment),
+                p.offset,
+                Arc::clone(&self.handoff_epoch),
+            );
+            sink.append(Equalized::new(continuous, eq.clone(), true));
+        } else {
+            let is_flac = info.format == "FLAC";
+            sink.append(Equalized::new(p.source, eq.clone(), is_flac));
+        }
         Ok(Deck {
             sink,
-            info: p.info,
+            info,
             offset: p.offset,
+            gapless,
         })
     }
 
     fn activate(&mut self, deck: Deck, sequence: u64, playing: bool) {
+        self.retire_active_pcm();
+        self.discard_gapless();
+
         self.snap = deck.info.clone();
         self.snap.sequence = sequence;
         self.snap.position = deck.position();
@@ -588,8 +715,13 @@ impl Engine {
     }
 
     fn open(&mut self, revision: u64, candidates: Vec<PathBuf>, eq: &EqControl) {
+        if self.requested_revision.load(Ordering::Acquire) != revision {
+            return;
+        }
         #[cfg(target_os = "android")]
         let resume_device = self.stream.is_some() && !self.snap.playing;
+        self.retire_active_pcm();
+        self.discard_gapless();
         self.active = None;
         self.blend = None;
         self.prepared = None;
@@ -613,6 +745,9 @@ impl Engine {
             match prepare(path) {
                 Ok(p) => match self.deck(p, eq, 1.) {
                     Ok(deck) => {
+                        if self.requested_revision.load(Ordering::Acquire) != revision {
+                            return;
+                        }
                         #[cfg(target_os = "android")]
                         if resume_device
                             && !self
@@ -706,6 +841,7 @@ impl Engine {
     }
 
     fn apply_queue_plan(&mut self) {
+        self.discard_gapless();
         self.cancel_blend(false);
         self.prepared = None;
         self.queue_plan = None;
@@ -742,6 +878,11 @@ impl Engine {
         if self.revision != revision {
             return;
         }
+        if let Some(open) = self.opening.as_mut() {
+            open.queue.set_shuffle(shuffle);
+            open.modes = modes;
+            return;
+        }
         let Some(queue) = self.queue.as_mut() else {
             return;
         };
@@ -755,6 +896,88 @@ impl Engine {
         }
     }
 
+    fn open_queue(
+        &mut self,
+        revision: u64,
+        queue: QueueSession,
+        paused: bool,
+        modes: QueueModes,
+        eq: &EqControl,
+    ) {
+        if self.requested_revision.load(Ordering::Acquire) != revision {
+            return;
+        }
+        let deadline = Instant::now() + Duration::from_secs(2);
+        if self.gapless_enabled
+            && !paused
+            && modes.crossfade_seconds == 0
+            && self.plan_epoch == self.handoff_epoch.load(Ordering::Acquire)
+        {
+            let plan = queue.start_plan();
+            if let Some((&selected, path)) = plan
+                .candidates()
+                .first()
+                .and_then(|slot| queue.path(*slot).map(|path| (slot, path)))
+                && format_for(path) == Some("FLAC")
+                && let Some(ready) = self.launch_gapless(path.to_owned(), self.plan_epoch, deadline)
+            {
+                let snapshot = initial_snapshot(path.to_owned());
+                self.stop();
+                self.revision = revision;
+                self.snap = snapshot;
+                self.snap.loading = true;
+                self.opening = Some(GaplessOpen {
+                    queue,
+                    deadline,
+                    paused,
+                    modes,
+                    selected,
+                    epoch: self.plan_epoch,
+                    ready,
+                });
+                return;
+            }
+        }
+        self.start_queue(revision, queue, paused, modes, true, None, eq);
+    }
+
+    fn poll_gapless_open(&mut self, eq: &EqControl) {
+        let Some(open) = self.opening.as_ref() else {
+            return;
+        };
+        // A newer command may be in flight. Do not let an old start briefly
+        // activate just before its replacement is read from the command channel.
+        if self.plan_epoch != self.handoff_epoch.load(Ordering::Acquire)
+            || self.revision != self.requested_revision.load(Ordering::Acquire)
+        {
+            return;
+        }
+        let pcm = if open.epoch != self.plan_epoch
+            || !self.gapless_enabled
+            || open.paused
+            || Instant::now() >= open.deadline
+            || open.modes.crossfade_seconds != 0
+        {
+            None
+        } else {
+            match open.ready.try_recv() {
+                Ok(pcm) => pcm,
+                Err(mpsc::TryRecvError::Empty) => return,
+                Err(mpsc::TryRecvError::Disconnected) => None,
+            }
+        };
+        let open = self.opening.take().expect("pending local queue");
+        self.start_queue(
+            self.revision,
+            open.queue,
+            open.paused,
+            open.modes,
+            true,
+            pcm.map(|segment| (open.selected, segment)),
+            eq,
+        );
+    }
+
     fn start_queue(
         &mut self,
         revision: u64,
@@ -762,8 +985,12 @@ impl Engine {
         paused: bool,
         modes: QueueModes,
         use_saved_position: bool,
+        pcm: Option<(Selection, Arc<local_gapless::Segment>)>,
         eq: &EqControl,
     ) {
+        if self.requested_revision.load(Ordering::Acquire) != revision {
+            return;
+        }
         self.stop();
         self.revision = revision;
         let plan = queue.start_plan();
@@ -813,8 +1040,19 @@ impl Engine {
                     }
                 }
             }
-            match self.deck(prepared, eq, 1.) {
+            let segment = pcm
+                .as_ref()
+                .filter(|(slot, segment)| {
+                    *slot == selection
+                        && segment.rate == prepared.info.sample_rate
+                        && segment.channels == prepared.info.channels
+                })
+                .map(|(_, segment)| Arc::clone(segment));
+            match self.deck_with_pcm(prepared, eq, 1., segment) {
                 Ok(deck) => {
+                    if self.requested_revision.load(Ordering::Acquire) != revision {
+                        return;
+                    }
                     if self.commit_queue(Some(&plan), selection) {
                         self.activate(deck, 0, !paused);
                         self.snap.error = restore_error;
@@ -913,6 +1151,175 @@ impl Engine {
         }
     }
 
+    fn retire_active_pcm(&mut self) {
+        if let Some(segment) = self.active.as_mut().and_then(|deck| deck.gapless.take()) {
+            self.retired_pcm.push(segment);
+        }
+    }
+
+    fn discard_gapless(&mut self) {
+        self.gapless_pending = None;
+        self.gapless_ready = None;
+        self.gapless_job = None;
+        self.gapless_attempted = false;
+    }
+
+    fn keep_pcm_off_callback(&mut self) {
+        self.retired_pcm
+            .retain(|segment| Arc::strong_count(segment) > 1);
+    }
+
+    fn set_gapless(&mut self, enabled: bool) {
+        if self.gapless_enabled != enabled {
+            self.gapless_enabled = enabled;
+            self.discard_gapless();
+        }
+    }
+
+    fn launch_gapless(
+        &self,
+        path: PathBuf,
+        epoch: u64,
+        deadline: Instant,
+    ) -> Option<Receiver<Option<Arc<local_gapless::Segment>>>> {
+        if self
+            .gapless_busy
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Relaxed)
+            .is_err()
+        {
+            return None; // at most one background file preparation per worker
+        }
+        let clock = Arc::clone(&self.handoff_epoch);
+        let busy = Arc::clone(&self.gapless_busy);
+        let (send, ready) = mpsc::sync_channel(1);
+        if thread::Builder::new()
+            .name("gapless-flac-prepare".into())
+            .spawn(move || {
+                struct Release(Arc<AtomicBool>);
+                impl Drop for Release {
+                    fn drop(&mut self) {
+                        self.0.store(false, Ordering::Release);
+                    }
+                }
+                let _slot = Release(busy);
+                let pcm = local_gapless::prepare(&path, &clock, epoch, deadline);
+                let _ = send.send(pcm);
+            })
+            .is_ok()
+        {
+            Some(ready)
+        } else {
+            self.gapless_busy.store(false, Ordering::Release);
+            None
+        }
+    }
+
+    /// Arm a single prepared successor without changing the queue cursor.
+    /// If preparation cannot finish before EOF the normal deck path wins.
+    fn stage_gapless(&mut self) {
+        if !self.gapless_enabled
+            || self.queue_modes.crossfade_seconds != 0
+            || self.gapless_pending.is_some()
+            || self.gapless_ready.is_some()
+            || !self.snap.playing
+            || self.queue.is_none()
+            || self.plan_epoch != self.handoff_epoch.load(Ordering::Acquire)
+        {
+            return;
+        }
+        let current = self.active.as_ref().and_then(|deck| deck.gapless.clone());
+        if let Some(job) = &self.gapless_job {
+            match job.ready.try_recv() {
+                Ok(result) => {
+                    let job = self.gapless_job.take().expect("gapless job");
+                    if let Some(segment) = result
+                        && self.plan_epoch == job.epoch
+                    {
+                        let linked = current
+                            .as_ref()
+                            .is_some_and(|current| current.link(Arc::clone(&segment), job.epoch));
+                        let pending = GaplessPending {
+                            info: job.info,
+                            segment,
+                        };
+                        if linked {
+                            self.gapless_pending = Some(pending);
+                        } else {
+                            self.gapless_ready = Some(pending);
+                        }
+                    }
+                }
+                Err(mpsc::TryRecvError::Empty) => {}
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.gapless_job = None;
+                }
+            }
+            return;
+        }
+        if self.gapless_attempted || self.gapless_busy.load(Ordering::Acquire) {
+            return;
+        }
+        self.gapless_attempted = true;
+        self.prefetch();
+        let Some(next) = self.prepared.as_ref() else {
+            return;
+        };
+        if next.info.format != "FLAC" || next.info.occurrence.is_none() {
+            return;
+        }
+        let Some(path) = next.info.path.clone() else {
+            return;
+        };
+        if let Some(ready) = self.launch_gapless(
+            path,
+            self.plan_epoch,
+            Instant::now() + Duration::from_secs(4),
+        ) {
+            self.gapless_job = Some(GaplessJob {
+                info: next.info.clone(),
+                epoch: self.plan_epoch,
+                ready,
+            });
+        }
+    }
+
+    /// Observe the real first source sample, not the worker's prepared state.
+    /// Handoff never replaces/restarts the already playing device sink.
+    fn reconcile_gapless(&mut self, cancel: bool) {
+        if !self.gapless_pending.as_ref().is_some_and(|pending| {
+            if cancel {
+                pending.segment.cancel_or_claimed()
+            } else {
+                pending.segment.started()
+            }
+        }) {
+            return;
+        }
+        let pending = self.gapless_pending.take().expect("played gapless segment");
+        let plan = self.queue_plan.take();
+        let Some(selection) = pending.info.occurrence else {
+            return;
+        };
+        if !self.commit_queue(plan.as_ref(), selection) {
+            // Should be unreachable: invalidation and reconcile run on the
+            // same controlling worker, with an epoch gate in the source.
+            self.stop();
+            self.snap.error = Some("The prepared local transition is no longer valid.".into());
+            return;
+        }
+        let Some(mut deck) = self.active.take() else {
+            return;
+        };
+        if let Some(segment) = deck.gapless.replace(pending.segment) {
+            self.retired_pcm.push(segment);
+        }
+        deck.info = pending.info;
+        deck.info.duration = deck.gapless.as_ref().map(|segment| segment.duration());
+        let playing = self.snap.playing;
+        self.activate(deck, self.snap.sequence.wrapping_add(1), playing);
+        self.apply_queue_plan();
+    }
+
     fn prefetch(&mut self) {
         if self.prepared.is_some() {
             return;
@@ -941,6 +1348,12 @@ impl Engine {
     }
 
     fn advance(&mut self, eq: &EqControl) {
+        let buffered = self
+            .gapless_ready
+            .take()
+            .or_else(|| self.gapless_pending.take());
+        self.retire_active_pcm();
+        self.discard_gapless();
         self.active = None;
         self.snap.playing = false;
         self.snap.seekable = false;
@@ -952,7 +1365,14 @@ impl Engine {
             if self.queued.is_empty() {
                 self.queued.extend(self.loop_order.iter().cloned());
             }
-            match self.deck(p, eq, 1.) {
+            let pcm = buffered
+                .filter(|ready| {
+                    ready.info.occurrence.is_some()
+                        && ready.info.occurrence == p.info.occurrence
+                        && ready.info.path == p.info.path
+                })
+                .map(|ready| ready.segment);
+            match self.deck_with_pcm(p, eq, 1., pcm) {
                 Ok(deck) => {
                     // Remaining planned candidates provide a fallback if tiny clips complete before
                     // the UI has delivered the next generation's order.
@@ -986,6 +1406,10 @@ impl Engine {
     }
 
     fn set_playing(&mut self, play: bool, eq: &EqControl) {
+        if let Some(open) = self.opening.as_mut() {
+            open.paused = !play;
+            return;
+        }
         if play == self.snap.playing {
             return;
         }
@@ -1028,7 +1452,15 @@ impl Engine {
         } else if play && self.queue.is_some() {
             let session = self.queue.take().expect("queue");
             let sequence = self.snap.sequence.wrapping_add(1);
-            self.start_queue(self.revision, session, false, self.queue_modes, false, eq);
+            self.start_queue(
+                self.revision,
+                session,
+                false,
+                self.queue_modes,
+                false,
+                None,
+                eq,
+            );
             self.snap.sequence = sequence;
         } else if play && let Some(path) = self.snap.path.clone() {
             self.snap.position = Duration::ZERO;
@@ -1043,6 +1475,7 @@ impl Engine {
         if self.key() != key || self.active.is_none() {
             return;
         }
+        self.discard_gapless();
         self.cancel_blend(true);
         let deck = self.active.as_mut().expect("active file");
         let target = self.snap.duration.map_or(position, |end| {
@@ -1069,6 +1502,9 @@ impl Engine {
     }
 
     fn stop(&mut self) {
+        self.opening = None;
+        self.retire_active_pcm();
+        self.discard_gapless();
         #[cfg(target_os = "android")]
         {
             self.deferred_seek = None;
@@ -1080,7 +1516,9 @@ impl Engine {
         self.queued.clear();
         self.clear_queue();
         self.stream = None;
+        self.keep_pcm_off_callback();
         self.snap.occurrence = None;
+        self.snap.loading = false;
         self.snap.position = Duration::ZERO;
         self.snap.playing = false;
         self.snap.seekable = false;
@@ -1089,6 +1527,9 @@ impl Engine {
     }
 
     fn render_tick(&mut self, eq: &EqControl) {
+        self.reconcile_gapless(false);
+        self.stage_gapless();
+        self.reconcile_gapless(false);
         if !self.snap.playing {
             return;
         }
@@ -1204,32 +1645,72 @@ fn audio_worker(
     #[cfg(not(target_os = "android"))] updates: Sender<WorkerUpdate>,
     #[cfg(target_os = "android")] updates: std::sync::Arc<std::sync::Mutex<Option<WorkerUpdate>>>,
     eq: EqControl,
+    gapless_enabled: bool,
+    handoff_epoch: Arc<AtomicU64>,
+    requested_revision: Arc<AtomicU64>,
     #[cfg(target_os = "android")] session: crate::android_playback::Session,
     #[cfg(target_os = "android")] wake: Option<rune::Waker>,
 ) {
-    let mut e = Engine::default();
+    let mut e = Engine {
+        gapless_enabled,
+        handoff_epoch,
+        requested_revision,
+        ..Engine::default()
+    };
     let mut last_sent = None;
     loop {
-        let command = if e.snap.playing {
+        let command = if e.opening.is_some() {
+            commands.recv_timeout(Duration::from_millis(12))
+        } else if e.snap.playing {
             #[cfg(not(target_os = "android"))]
-            let interval = if e.fade_for != Duration::ZERO { 12 } else { 70 };
+            let interval = if e.fade_for != Duration::ZERO || e.gapless_job.is_some() {
+                12
+            } else {
+                70
+            };
             #[cfg(target_os = "android")]
-            let interval = android_audio_interval(
-                e.snap
-                    .duration
-                    .map(|end| end.saturating_sub(e.snap.position)),
-                if e.suppress_fade || e.prepared.is_none() {
-                    Duration::ZERO
-                } else {
-                    e.fade_for
-                },
-                e.snap.crossfading,
-                crate::android_playback::visible(),
-            );
+            let interval = if e.gapless_job.is_some() {
+                32
+            } else {
+                android_audio_interval(
+                    e.snap
+                        .duration
+                        .map(|end| end.saturating_sub(e.snap.position)),
+                    if e.suppress_fade || e.prepared.is_none() {
+                        Duration::ZERO
+                    } else {
+                        e.fade_for
+                    },
+                    e.snap.crossfading,
+                    crate::android_playback::visible(),
+                )
+            };
             commands.recv_timeout(Duration::from_millis(interval))
         } else {
             commands.recv().map_err(|_| RecvTimeoutError::Disconnected)
         };
+        let (command, invalidate) = match command {
+            Ok(Command::Stamped(epoch, command)) => {
+                e.plan_epoch = e.plan_epoch.max(epoch);
+                (Ok(*command), true)
+            }
+            #[cfg(target_os = "android")]
+            Ok(command @ (Command::SeekCurrent(..) | Command::Stop | Command::Retire)) => {
+                e.plan_epoch = e
+                    .handoff_epoch
+                    .fetch_add(1, Ordering::AcqRel)
+                    .wrapping_add(1);
+                (Ok(command), true)
+            }
+            other => (other, false),
+        };
+        e.reconcile_gapless(invalidate);
+        e.keep_pcm_off_callback();
+        if matches!(&command, Ok(Command::Open(id, _) | Command::OpenQueue(id, ..))
+            if *id != e.requested_revision.load(Ordering::Acquire))
+        {
+            continue;
+        }
         #[cfg(target_os = "android")]
         let explicit_seek = matches!(
             command,
@@ -1263,8 +1744,12 @@ fn audio_worker(
                     Some("Open Sillypee and try again. Android did not grant audio focus.".into());
                 Ok(Command::SetPlaying(false))
             }
-            Ok(Command::SetPlaying(true) | Command::Toggle)
-                if !e.snap.playing && e.snap.path.is_some() && !session.begin() =>
+            Ok(command @ (Command::SetPlaying(true) | Command::Toggle))
+                if !e.snap.playing
+                    && e.snap.path.is_some()
+                    && (!matches!(command, Command::Toggle)
+                        || e.opening.as_ref().is_none_or(|open| open.paused))
+                    && !session.begin() =>
             {
                 e.snap.error = Some("Android did not grant audio focus.".into());
                 Ok(Command::SetPlaying(false))
@@ -1273,7 +1758,10 @@ fn audio_worker(
         };
         match command {
             #[cfg(target_os = "android")]
-            Ok(Command::Retire) => return,
+            Ok(Command::Retire) => {
+                e.stop();
+                return;
+            }
             #[cfg(target_os = "android")]
             Ok(Command::Label(id, title)) => {
                 if id == e.revision {
@@ -1294,16 +1782,23 @@ fn audio_worker(
             Ok(Command::SeekCurrent(target)) => e.seek(e.key(), target),
             Ok(Command::Open(id, paths)) => e.open(id, paths, &eq),
             Ok(Command::OpenQueue(id, queue, paused, modes)) => {
-                e.start_queue(id, queue, paused, modes, true, &eq)
+                e.open_queue(id, queue, paused, modes, &eq)
             }
             Ok(Command::QueueSettings(id, shuffle, modes)) => e.queue_settings(id, shuffle, modes),
             Ok(Command::MoveQueue(id, direction)) => e.queue_move(id, direction, &eq),
+            Ok(Command::Gapless(enabled)) => e.set_gapless(enabled),
             Ok(Command::StopGeneration(id)) => {
                 e.stop();
                 e.revision = id;
             }
             Ok(Command::Plan(plan)) => e.plan(plan, &eq),
-            Ok(Command::Toggle) => e.set_playing(!e.snap.playing, &eq),
+            Ok(Command::Toggle) => {
+                let play = e
+                    .opening
+                    .as_ref()
+                    .map_or(!e.snap.playing, |open| open.paused);
+                e.set_playing(play, &eq);
+            }
             Ok(Command::SetPlaying(play)) => e.set_playing(play, &eq),
             #[cfg(target_os = "android")]
             Ok(Command::Stop) => e.stop(),
@@ -1318,14 +1813,24 @@ fn audio_worker(
                 };
                 e.seek(key, target);
             }
-            Err(RecvTimeoutError::Timeout) => e.render_tick(&eq),
-            Err(RecvTimeoutError::Disconnected) => return,
+            Ok(Command::Stamped(..)) => unreachable!("only one frontend command stamp"),
+            Err(RecvTimeoutError::Timeout) => {
+                e.poll_gapless_open(&eq);
+                if e.plan_epoch == e.handoff_epoch.load(Ordering::Acquire) {
+                    e.render_tick(&eq);
+                }
+            }
+            Err(RecvTimeoutError::Disconnected) => {
+                e.stop();
+                return;
+            }
         }
         #[cfg(target_os = "android")]
         if e.stream.as_ref().is_some_and(|stream| stream.failed()) {
             e.stop();
             e.snap.error = Some("Android audio output was disconnected.".into());
         }
+        e.keep_pcm_off_callback();
         let update = (e.revision, e.snap.clone(), e.queue_ack.clone());
         if last_sent
             .as_ref()
@@ -1341,6 +1846,7 @@ fn audio_worker(
                         .is_none_or(|(revision, prev, queue): &WorkerUpdate| {
                             *revision != e.revision
                                 || prev.playing != e.snap.playing
+                                || prev.loading != e.snap.loading
                                 || prev.seekable != e.snap.seekable
                                 || prev.path != e.snap.path
                                 || prev.sequence != e.snap.sequence
@@ -1349,7 +1855,13 @@ fn audio_worker(
                                 || prev.error != e.snap.error
                                 || prev.display_title != e.snap.display_title
                         });
-                session.sync(&e.snap, transition || explicit_seek);
+                // A foreground service already owns focus after OpenQueue.
+                // Do not map brief background PCM preparation to mode 0
+                // (finishPlayback). Startup prepares for at most two
+                // seconds; any pause/stop or finished open is synced normally.
+                if e.opening.is_none() {
+                    session.sync(&e.snap, transition || explicit_seek);
+                }
                 // Conflate time updates: no queue growth while the window is suspended.
                 if transition || explicit_seek || crate::android_playback::visible() {
                     *updates.lock().unwrap() = Some(update.clone());
@@ -1364,6 +1876,7 @@ fn audio_worker(
             last_sent = Some(update.clone());
             #[cfg(not(target_os = "android"))]
             if updates.send(update).is_err() {
+                e.stop();
                 return;
             }
         }

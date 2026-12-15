@@ -38,7 +38,15 @@ The [shared local queue](local-queue-integration.md) is in the playback worker. 
 - [x] Restore the second A, paused at the saved position, across profile isolation and a fresh relaunch. Play resumes from that occurrence. Home-server and Spotify queues are not imported into this local feature.
 - [ ] Verify the actual shared-worker build on Android with screen off and a native media session, and qualify desktop output separately beyond Linux.
 
-## 4. Official Spotify controls, independent of Sillypee's audio engine
+## 4. Gapless transitions for local FLAC
+
+The shared playback worker must join compatible on-device FLAC pairs without a new device stream or overlapping audio. Gapless is a distinct per-profile mode; Crossfade retains its previous length and Standard retains ordinary playback. Unsupported or unready pairs should fall back to ordinary playback instead of withholding a playable track.
+
+- [x] Native Linux: both 44.1 kHz joins matched the continuous mono and stereo reference without a frame offset. The exact 12,347 frames of authored silence survived. See the [native acceptance setup](../qa/streaming/README.md#native-local-gapless).
+- [x] Native Linux: Standard showed measurable added gaps; mixed-rate FLAC kept playing through ordinary fallback. Stop before the first boundary emitted no samples from the staged next track. The earlier one-tap shuffle scenario still passed.
+- [ ] Android and other output systems: verify the same shared worker on the actual platform. Test playback readiness, screen-off transitions and Stop before any APK release claim.
+
+## 5. Official Spotify controls, independent of Sillypee's audio engine
 
 Current behavior: the personal Spotify Library shelf uses Spotify sign-in and sends playback to Spotify. There is no App Remote control yet.
 
@@ -53,4 +61,4 @@ See the [Connected devices roadmap](feature-parity/connected-devices.md). Start 
 
 ## Order
 
-Fix server cancellation first and build the evidence harness alongside it. Keep separate acceptance checks for progressive stream, Android playback and shuffle. Continue with true gapless and ReplayGain only after the earlier playback paths pass the corresponding gates.
+Fix server cancellation first and build the evidence harness alongside it. Keep separate acceptance checks for progressive stream, Android playback and shuffle. Keep true gapless and ReplayGain separate from crossfade. Verify each against actual playback before a release claim.

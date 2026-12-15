@@ -206,13 +206,20 @@ impl State {
             .configure_eq(eq, self.preferences.lossless_bypass);
         self.transport.set_autoplay(self.preferences.autoplay);
         self.transport
-            .set_crossfade_seconds(self.preferences.crossfade_seconds);
+            .set_crossfade_seconds(self.preferences.active_crossfade_seconds());
+        let gapless = self.preferences.transition_mode() == crate::preferences::TransitionMode::Gapless;
+        if !gapless {
+            self.local_audio.set_gapless(false);
+        }
         if self.applied_shuffle != Some(self.preferences.shuffle_on_library) {
             self.transport
                 .set_local_shuffle(self.preferences.shuffle_on_library);
             self.applied_shuffle = Some(self.preferences.shuffle_on_library);
         }
         self.sync_local_queue_modes();
+        if gapless {
+            self.local_audio.set_gapless(true);
+        }
         let was_connected = self.source.connected;
         self.source.set_https_proxy(self.preferences.proxy_url.as_deref());
         if was_connected && !self.source.connected {

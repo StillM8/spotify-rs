@@ -54,8 +54,9 @@ how to preview and exchange a public profile card.
 Start playing a track to reveal **Orbit**. Click the title or chevron to expand the floating glass
 player for seeking, shuffle, repeat and (for Spotify) volume and playback devices. Reduce Motion
 and Reduce Transparency are respected. Local next/previous and shuffle use your saved MP3/FLAC
-library. Set **Settings → Playback → Crossfade** to blend consecutive local tracks over up to
-12 seconds. Buffered server tracks can be played, paused and seeked, but do not have a server queue.
+library. In **Settings → Playback → Track transitions**, choose **Gapless** for compatible local
+FLAC pairs, **Crossfade** for an adjustable blend, or **Standard** for ordinary transitions.
+Buffered server tracks can be played, paused and seeked, but do not have a server queue.
 
 Use **Ctrl** on Windows/Linux and **Command** on macOS:
 
@@ -104,7 +105,7 @@ cargo run --locked -- --scene home --prefer reduce-motion --snap home.png
 
 Snapshot scenes: `login`, `home`, `playlist`, `search`, `liked`, `queue`, `local`, `sources`,
 `orbit`, `orbit-mini`, `shortcuts`, `catalog`, `catalog-albums`, `catalog-detail`,
-`catalog-listening`, `catalog-sharing`, `profiles`, `settings`, `settings-es`, `settings-zoom`, `settings-crossfade`, and `library-drawer`.
+`catalog-listening`, `catalog-sharing`, `profiles`, `settings`, `settings-es`, `settings-zoom`, `settings-crossfade`, `settings-gapless`, and `library-drawer`.
 The abstract playlist sleeves are drawn locally and are not official Spotify artwork.
 Page transitions, cover entrances, and press/hover feedback respect the system Reduce Motion preference.
 Headless rendering needs a compatible GPU adapter; Linux software Vulkan also works.

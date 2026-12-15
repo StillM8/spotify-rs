@@ -26,3 +26,7 @@ The goal is one **Devices** list in the same Sillypee app. For example, a phone 
 - [Tailscale connection types](https://tailscale.com/docs/reference/connection-types): direct and encrypted relay connectivity across NAT, not a replacement for app permissions.
 - [Music Assistant queue transfer](https://www.music-assistant.io/usage/#the-queue) and [Home Assistant integration](https://www.home-assistant.io/integrations/music_assistant/): move queue separately from remote controls; expose player and group entities.
 - [Snapcast and ESP32](https://github.com/snapcast/snapcast#snapclient-for-esp32): thin receiver and group synchronization benchmark, not a verified Sillypee integration.
+
+### Optional lab: Sendspin versus Snapcast
+
+Music Assistant's [built-in Sendspin browser player](https://www.music-assistant.io/player-support/sendspin/) is in technical preview. Once the Devices UI is reviewed, a disposable Music Assistant and Home Assistant lab can play a synthetic track on a named browser endpoint, control it through another controller and a Home Assistant media-player entity, then confirm it keeps playing when the controller closes. This needs no hardware purchase and does not prove multidevice timing, Sillypee accounts, or queue handoff. Compare against Snapcast on the same synthetic inputs. For an actual speaker test, [ESPHome Sendspin](https://esphome.io/components/sendspin/) requires ESP32 with ESP-IDF; pin a compatible firmware/server pair and verify pairing and audio on the actual board before adopting it.

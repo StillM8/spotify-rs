@@ -147,3 +147,21 @@ Check the publisher's asset digest. Do not reuse a real music directory or accou
 python3 qa/streaming/check-server.py navidrome /path/to/navidrome /path/to/rune-test-binary
 python3 qa/streaming/check-server.py gonic /path/to/gonic /path/to/rune-test-binary
 ```
+
+## Native local gapless
+
+With a built desktop executable, run the exact-sample gate through the native Settings and local playlist UI. It requires Python 3, FFmpeg, ALSA and a renderer (software Vulkan is sufficient). No credentials, real music, or network fixture are needed.
+
+```sh
+python3 qa/streaming/gapless-acceptance.py gapless --app target/debug/spotify-rune
+python3 qa/streaming/gapless-acceptance.py gapless --stereo --app target/debug/spotify-rune
+python3 qa/streaming/gapless-acceptance.py standard --app target/debug/spotify-rune
+python3 qa/streaming/gapless-acceptance.py fallback --app target/debug/spotify-rune
+python3 qa/streaming/gapless-acceptance.py cancel --app target/debug/spotify-rune
+```
+
+The mono reference spans 229,733 frames at 44.1 kHz, including 12,347 authored silent frames. The stereo check excludes a fixed initial device startup window, then checks independent channel samples through both joins. The Standard case is an intentional negative control. The mixed 44.1/48/44.1 kHz case verifies playable fallback, not seamless rate switching. ALSA FIFO capture is software output evidence, not proof for a DAC, Android, Bluetooth, or speaker synchronization.
+
+Native Linux executable SHA-256: `a6f0a47639fe255f08a96b8db221c3c974de60a5552d5d3e00b959aa7b549c44`. In this build, the mono capture matched all 229,733 frames exactly; stereo matched 227,685 frames after the fixed 2,048-frame startup exclusion. Both splice offsets were zero.
+
+Standard intentionally added 4,397 and 3,153 frames at these two fixture boundaries. Mixed-rate fallback played the 880 Hz marker and continued to C. Stop during A suppressed every B sample and did not restart past A’s natural boundary. The standard Rust test suite passed 141 tests (19 optional tests ignored). The shared Android worker was type-checked with stubs only, not built as an APK or exercised on a phone.

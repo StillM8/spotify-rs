@@ -99,12 +99,23 @@ impl WindowMode {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TransitionMode {
+    Standard,
+    Gapless,
+    Crossfade,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Preferences {
     pub language: Language,
     pub autoplay: bool,
     pub crossfade_seconds: u8,
+    // None preserves the meaning of existing profiles without migrating unrelated preferences.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub transition_mode: Option<TransitionMode>,
     pub shuffle_on_library: bool,
     pub bitrate: Bitrate,
     pub equalizer: EqualizerPreset,
@@ -124,6 +135,7 @@ impl Default for Preferences {
             language: Language::English,
             autoplay: true,
             crossfade_seconds: 0,
+            transition_mode: None,
             shuffle_on_library: false,
             bitrate: Bitrate::Auto,
             equalizer: EqualizerPreset::Flat,
@@ -199,6 +211,35 @@ impl Preferences {
     pub fn set_proxy(&mut self, raw: &str) -> Result<(), String> {
         self.proxy_url = proxy_address(raw)?;
         Ok(())
+    }
+
+    pub fn transition_mode(&self) -> TransitionMode {
+        self.transition_mode
+            .unwrap_or(if self.crossfade_seconds == 0 {
+                TransitionMode::Standard
+            } else {
+                TransitionMode::Crossfade
+            })
+    }
+
+    pub fn set_transition_mode(&mut self, mode: TransitionMode) {
+        if mode == TransitionMode::Crossfade && self.crossfade_seconds == 0 {
+            self.crossfade_seconds = 5;
+        }
+        self.transition_mode = Some(mode);
+    }
+
+    pub fn active_crossfade_seconds(&self) -> u8 {
+        if self.transition_mode() == TransitionMode::Crossfade {
+            // A newer document edited by hand may omit an explicit length.
+            if self.crossfade_seconds == 0 {
+                5
+            } else {
+                self.crossfade_seconds
+            }
+        } else {
+            0
+        }
     }
 
     pub fn zoom_factor(&self) -> f32 {
@@ -293,6 +334,24 @@ mod tests {
     }
 
     #[test]
+    fn transitions_preserve_legacy_crossfade_and_remember_its_length() {
+        use TransitionMode::*;
+        let mut p: Preferences = serde_json::from_str(r#"{"crossfade_seconds":8}"#).unwrap();
+        assert_eq!(p.transition_mode(), Crossfade);
+        assert_eq!(p.active_crossfade_seconds(), 8);
+        p.set_transition_mode(Gapless);
+        assert_eq!(p.active_crossfade_seconds(), 0);
+        let dir = tempfile::tempdir().unwrap();
+        p.save_in(dir.path()).unwrap();
+        let mut p = Preferences::load_in(dir.path()).unwrap();
+        assert_eq!(p.transition_mode(), Gapless);
+        p.set_transition_mode(Standard);
+        assert_eq!(p.active_crossfade_seconds(), 0);
+        p.set_transition_mode(Crossfade);
+        assert_eq!(p.active_crossfade_seconds(), 8);
+    }
+
+    #[test]
     fn defaults_and_profile_isolation() {
         let dir = tempfile::tempdir().unwrap();
         let one = dir.path().join("one");
@@ -302,6 +361,7 @@ mod tests {
             language: Language::Spanish,
             autoplay: false,
             crossfade_seconds: 7,
+            transition_mode: Some(TransitionMode::Gapless),
             shuffle_on_library: true,
             bitrate: Bitrate::VeryHigh,
             equalizer: EqualizerPreset::Vocal,

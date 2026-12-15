@@ -3,7 +3,7 @@ use crate::{
     discovery::CatalogTab,
     preferences::{
         Bitrate, EqualizerPreset, Language, LibraryDisplay, MAX_CROSSFADE_SECONDS, Preferences,
-        StartupPage, WindowMode, ZOOM_STEPS,
+        StartupPage, TransitionMode, WindowMode, ZOOM_STEPS,
     },
     state::{Page, State},
     view::{c, label},
@@ -328,7 +328,7 @@ const FADE_SLIDER: &str = "settings-crossfade";
 
 fn set_fade(s: &mut State, seconds: u8) {
     s.scrub = None;
-    let seconds = seconds.min(MAX_CROSSFADE_SECONDS);
+    let seconds = seconds.clamp(1, MAX_CROSSFADE_SECONDS);
     if s.preferences.crossfade_seconds != seconds {
         s.preferences.crossfade_seconds = seconds;
         s.save_preferences();
@@ -339,10 +339,10 @@ fn crossfade(s: &State, width: f32) -> El {
     let display = s
         .scrub
         .filter(|(key, _)| *key == FADE_SLIDER)
-        .map(|(_, v)| v.min(u32::from(MAX_CROSSFADE_SECONDS)) as u8)
-        .unwrap_or(s.preferences.crossfade_seconds);
-    let range = f32::from(MAX_CROSSFADE_SECONDS);
-    let selected = f32::from(display) / range;
+        .map(|(_, v)| v.clamp(1, u32::from(MAX_CROSSFADE_SECONDS)) as u8)
+        .unwrap_or(s.preferences.active_crossfade_seconds());
+    let range = f32::from(MAX_CROSSFADE_SECONDS - 1);
+    let selected = f32::from(display.saturating_sub(1)) / range;
     let track_width: f32 = if width < 370. { 141. } else { 182. };
     let knob = 12.;
     let start = knob * 0.5;
@@ -352,17 +352,11 @@ fn crossfade(s: &State, width: f32) -> El {
     row()
         .center_y()
         .gap(8.)
-        .child(control(
-            "settings-crossfade-off",
-            l.tr("Off", "No"),
-            display == 0,
-            |s| set_fade(s, 0),
-        ))
         .child(
             el().key(FADE_SLIDER)
                 .role("slider")
                 .label(l.tr("Crossfade seconds", "Segundos de fundido"))
-                .range_value(f64::from(display), 0., f64::from(MAX_CROSSFADE_SECONDS))
+                .range_value(f64::from(display), 1., f64::from(MAX_CROSSFADE_SECONDS))
                 .range_step(1.)
                 .size(track_width, 34.)
                 .focusable(true)
@@ -390,13 +384,13 @@ fn crossfade(s: &State, width: f32) -> El {
                 )
                 .on_step(move |s: &mut State, delta, _| {
                     let next = (i32::from(display) + delta)
-                        .clamp(0, i32::from(MAX_CROSSFADE_SECONDS))
+                        .clamp(1, i32::from(MAX_CROSSFADE_SECONDS))
                         as u8;
                     set_fade(s, next);
                 })
                 .on_drag(move |s: &mut State, drag, _| {
                     let part = ((drag.x - start) / (drag.w - knob).max(1.)).clamp(0., 1.);
-                    let choice = (part * range).round() as u8;
+                    let choice = 1 + (part * range).round() as u8;
                     match drag.phase {
                         rune::Phase::Up if drag.cancelled() => s.scrub = None,
                         rune::Phase::Up => set_fade(s, choice),
@@ -412,12 +406,66 @@ fn crossfade(s: &State, width: f32) -> El {
         )
 }
 
+fn track_transitions(s: &State, width: f32) -> El {
+    use TransitionMode::*;
+    const PEACH: u32 = 0xffc394;
+    let l = s.preferences.language;
+    let current = s.preferences.transition_mode();
+    let heading = l.tr("Track transitions", "Transición entre pistas");
+    let mut options = col().w_full().gap(7.).role("radiogroup").label(heading);
+    for (id, mode, title, description) in [
+        ("standard", Standard, l.tr("Standard", "Estándar"), l.tr("Play each track separately.", "Reproduce cada pista por separado.")),
+        ("gapless", Gapless, l.tr("Gapless", "Sin pausas"), l.tr("No added silence or overlap.", "No añade silencios ni superpone pistas.")),
+        ("crossfade", Crossfade, l.tr("Crossfade", "Fundido"), l.tr("Blend the end of one track into the next.", "Mezcla el final de una pista con el inicio de la siguiente.")),
+    ] {
+        let active = current == mode;
+        options = options.child(motion::feedback(
+            row().key(format!("settings-transition-{id}"))
+                .role("radio").label(title).checked(active)
+                .focusable(true).focus_ring(2., 1., c(WHITE))
+                .w_full().center_y().gap(11.).px(11.).py(9.)
+                .min_h(52.).radius(9.)
+                .fill(c(if active { 0x2a2020 } else { 0x1b191d }))
+                .hover(c(if active { 0x342725 } else { 0x262328 }))
+                .border(1., c(if active { 0x73503e } else { BORDER }))
+                .motion(motion::PAINT)
+                .child(el().size(16., 16.).radius(8.).border(1., c(if active { PEACH } else { COPY }))
+                    .center().child(el().size(6., 6.).radius(3.).fill(c(PEACH)).opacity(if active { 1. } else { 0. })))
+                .child(col().grow(1.).min_w(0.).gap(2.)
+                    .child(label(title, 14., 670., if active { PEACH } else { WHITE }).wrap())
+                    .child(label(description, 12., 490., COPY).wrap()))
+                .on_press(move |s: &mut State| {
+                    s.scrub = None;
+                    if s.preferences.transition_mode() != mode {
+                        s.preferences.set_transition_mode(mode);
+                        s.save_preferences();
+                    }
+                }),
+        ));
+    }
+    let panel = col().w_full().gap(7.)
+        .child(section(heading))
+        .child(label(
+            l.tr("Choose how one track leads into the next.", "Elige cómo pasar de una pista a la siguiente."),
+            12., 490., COPY,
+        ).wrap())
+        .child(options);
+    match current {
+        Gapless => panel.child(note(l.tr(
+            "For compatible FLAC files on this device. Silence in the recording is kept.",
+            "Para archivos FLAC compatibles en este dispositivo. Conserva los silencios de la grabación.",
+        ))),
+        Crossfade => panel.child(setting(width, l.tr("Crossfade length", "Duración del fundido"), "", crossfade(s, width))),
+        Standard => panel,
+    }
+}
+
 fn playback(s: &State, width: f32) -> El {
     let p = &s.preferences;
     let l = p.language;
-    panel("settings-playback-panel").child(section(l.tr("Local playback", "Reproducción local")))
-        .child(setting(width, l.tr("Crossfade", "Fundido entre pistas"),
-            l.tr("Fade into the next saved track before this one ends.", "Mezcla la siguiente pista guardada antes de que termine esta."), crossfade(s, width)))
+    panel("settings-playback-panel")
+        .child(track_transitions(s, width))
+        .child(section(l.tr("Local playback", "Reproducción local")))
         .child(setting(width, l.tr("Autoplay", "Reproducción automática"),
             l.tr("Continue to the next saved track, including when shuffled.", "Continúa con la siguiente pista guardada, incluso en aleatorio."),
             switch(l, "settings-autoplay", p.autoplay, |p, v| p.autoplay = v)))

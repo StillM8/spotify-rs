@@ -42,7 +42,7 @@ to these services, only the search text you choose to submit.
 | Area | What it changes |
 | --- | --- |
 | Display | English or Spanish for navigation, profiles, search, and Settings; cover shelf or list for playlists; 85–130% interface zoom; reduced artwork motion. Imported titles and credits are not translated. |
-| Playback | Local library autoplay, initial local shuffle, adjustable local crossfade, live Flat/Warm/Bright/Vocal EQ, and optional FLAC bypass of Sillypee's EQ. The bypass does not promise that your OS or output device is bit-perfect. |
+| Playback | Local library autoplay, initial local shuffle, local track transitions (Standard, Gapless, or adjustable Crossfade), live Flat/Warm/Bright/Vocal EQ, and optional FLAC bypass of Sillypee's EQ. The bypass does not promise that your OS or output device is bit-perfect. |
 | Spotify quality | 96/160/320 kbps presets for the next native Premium player startup. Auto uses the default, not an adaptive stream. Sillypee does not offer Spotify Lossless, Spotify Canvas, or video playback. |
 | Privacy & storage | The current profile's library/download usage, private listening controls, and portable profile cards. |
 | Connection | A direct connection by default, or an explicitly configured HTTPS proxy origin for your OpenSubsonic HTTPS source. No proxy credentials are stored; reconnect after changing it. Loopback HTTP test sources stay direct. |
@@ -62,12 +62,13 @@ menu to pin and unpin. The expand control gives the rail more room when the wind
 **Create** opens Sillypee’s portable playlist list; it does not create a playlist on Spotify. Catalog
 artists and individually pinned Spotify artist bookmarks are distinct from followed artists.
 
-Set **Settings → Playback → Crossfade** from **Off** to **12 seconds**. Five seconds is a useful
-starting point. This blends consecutive files in Sillypee’s saved local library, including when shuffled.
-For very short tracks Sillypee uses a shorter overlap. With Crossfade off, normal autoplay still advances
-when enabled. Unreadable bookmarks are skipped in queue order; no genre weighting is used. Repeat One
-restarts the same track without blending it with itself. Spotify and individual OpenSubsonic streams
-are not crossfaded.
+Open **Settings → Playback → Track transitions**:
+
+- **Standard** plays each track separately. Autoplay still advances when enabled.
+- **Gapless** joins ready, compatible local FLAC tracks without inserting silence or mixing the recordings. It does not remove silence already present in a recording. Start the local queue with Gapless selected for the first join. Incompatible or unready files use ordinary playback instead. The first pass requires matching sample rate and channel count (mono or stereo, up to 192 kHz), a known FLAC frame count, and no more than 48 MiB of decoded audio per track.
+- **Crossfade** blends consecutive local tracks over 1–12 seconds, with shorter overlaps for short tracks. Changing modes keeps your last fade length. Existing profiles with a nonzero fade remain on Crossfade until changed.
+
+These options do not blend or stitch Spotify or individual OpenSubsonic streams. Unreadable local bookmarks are skipped in queue order; no genre weighting is used.
 
 ## Let someone view your profile
 
