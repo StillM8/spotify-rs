@@ -324,11 +324,11 @@ pub fn render(s: &State, cx: &mut Cx<State>) -> El {
     }
     if phone_tabs {
         if show_player {
-            page = page.child(el().h(if info.source == "server" { 101. } else { 64. }).shrink_by(0.));
+            page = page.child(el().h(if info.source == "server" { 124. } else { 64. }).shrink_by(0.));
         }
         page = page.child(nav::phone_tabs(s));
     } else if show_player {
-        page = page.pb(if info.source == "server" { 116. } else if compact { 96. } else { 102. });
+        page = page.pb(if info.source == "server" { 139. } else if compact { 96. } else { 102. });
     }
     let page = overlays(s, &info, page, width, height, inset, reduce_glass, docked, show_player, phone_tabs);
     #[cfg(target_os = "android")]
@@ -1102,7 +1102,7 @@ fn overlays(
         let stream = s.server_stream_ui();
         let (w, h, player) = if let Some(stream) = stream {
             let w = (width - 2. * inset).max(1.);
-            (w, 100., streaming_player(info, stream, w))
+            (w, 123., streaming_player(s, info, stream, w))
         } else {
             let w = (if s.island_open { 536_f32 } else { 464. })
                 .min(width - if phone_tabs { inset * 2. } else { 32. });
@@ -1128,7 +1128,7 @@ fn overlays(
     root
 }
 
-fn streaming_player(info: &TransportInfo, ui: crate::server_session::StreamUi<'_>, width: f32) -> El {
+fn streaming_player(s: &State, info: &TransportInfo, ui: crate::server_session::StreamUi<'_>, width: f32) -> El {
     use crate::server_session::Phase;
     let mut top = row().w_full().gap(7.).center_y()
         .child(artwork(36., ink(ui.id)))
@@ -1141,8 +1141,10 @@ fn streaming_player(info: &TransportInfo, ui: crate::server_session::StreamUi<'_
                 s.apply_transport(Playback::Stop);
             }).h(44.));
         }
-        Phase::Failed => {
-            top = top.child(button("stream-retry", "Retry from start", true, State::retry_server_stream).h(44.));
+        Phase::Failed | Phase::SeekFailed => {
+            top = top.child(button("stream-retry",
+                if ui.phase == Phase::SeekFailed { "Restart track" } else { "Retry from start" },
+                true, State::retry_server_stream).h(44.));
         }
         phase => {
             if matches!(phase, Phase::Playing | Phase::Paused) {
@@ -1164,24 +1166,77 @@ fn streaming_player(info: &TransportInfo, ui: crate::server_session::StreamUi<'_
     } else {
         elapsed
     };
-    status = status.child(label(time, 11., 590., MUTED).key("stream-elapsed"));
-    let detail = if let Some(error) = ui.error {
-        label(error, 11., 520., MUTED).w_full().max_lines(1).truncate_fade()
+    status = status.child(label(
+        if matches!(ui.phase, Phase::Seeking | Phase::SeekFailed) { format!("Last played {time}") } else { time },
+        11., 590., MUTED
+    ).key("stream-elapsed"));
+    let drag_target = s.scrub.filter(|(key, _)| *key == "stream-seek")
+        .and_then(|(_, ms)| ui.seek_limit_ms.map(|limit| ms.min(limit)));
+    let marker = ui.seek_target_ms.or(drag_target);
+    let hint = if let Some(target) = ui.seek_target_ms {
+        label(format!("Target {}", duration(target)), 11., 650., ACCENT).key("stream-seek-target")
+    } else if let Some(target) = drag_target {
+        label(format!("Release to jump to {}", duration(target)), 11., 650., ACCENT).key("stream-seek-target")
+    } else if let Some(error) = ui.error {
+        label(error, 11., 520., MUTED)
+    } else if ui.phase.can_toggle() && !ui.seek_available {
+        label("Seeking unavailable for this stream", 11., 520., MUTED).key("stream-unavailable")
     } else {
-        let rail = (width - 24.).max(1.);
-        let progress = ui.duration_ms.filter(|d| *d > 0).map_or(0., |d| {
-            (info.position_ms as f32 / d as f32).clamp(0., 1.)
-        });
-        let track = el().w_full().h(3.).radius(2.).fill(c(LINE));
-        if progress > 0. {
-            track.child(el().w(rail * progress).h(3.).radius(2.).fill(c(ACCENT)).absolute(0., 0.))
-        } else {
-            track
-        }
-    };
-    col().key("stream-player").w(width).h(100.).padding(11.).gap(5.)
+        el().h(0.)
+    }.w_full().max_lines(1).truncate_fade();
+    let timeline = stream_timeline(
+        (width - 24.).max(1.), info.position_ms, ui.duration_ms.unwrap_or(0), ui.seek_limit_ms, marker
+    );
+    col().key("stream-player").w(width).h(123.).padding(11.).gap(4.)
         .center_y().radius(15.).fill(c(CARD)).border(1., c(LINE))
-        .child(top).child(status).child(detail)
+        .child(top).child(status).child(hint).child(timeline)
+}
+
+fn stream_timeline(width: f32, actual: u32, total: u32, limit: Option<u32>, target: Option<u32>) -> El {
+    const KEY: &str = "stream-seek";
+    let pad = 6.;
+    let rail = (width - 2. * pad).max(1.);
+    let x = |ms: u32| pad + rail * ms.min(total) as f32 / total.max(1) as f32;
+    let done = x(actual);
+    let mut track = el().w_full().h(30.).min_w(0.)
+        .child(el().w(rail).h(4.).radius(2.).fill(c(LINE)).absolute(pad, 13.));
+    if actual > 0 {
+        track = track.child(el().w(done - pad).h(4.).radius(2.)
+            .fill(c(if limit.is_some() || target.is_some() { ACCENT } else { MUTED })).absolute(pad, 13.));
+    }
+    if let Some(at) = target {
+        let marker = x(at);
+        if (marker - done).abs() > 3. {
+            track = track.child(el().w((marker - done).abs()).h(2.)
+                .fill(c(0xa58270)).absolute(marker.min(done), 14.));
+        }
+        track = track.child(el().size(12., 12.).radius(6.).fill(c(CARD))
+            .border(2., c(ACCENT)).absolute(marker - 6., 9.));
+    } else if limit.is_some() {
+        track = track.child(el().size(10., 10.).radius(5.).fill(c(PRIMARY)).absolute(done - 5., 10.));
+    }
+    let Some(limit) = limit else { return track.key("stream-progress"); };
+    track.key(KEY).role("slider").label("Seek within this server track")
+        .range_value(f64::from(target.unwrap_or(actual).min(limit)), 0., f64::from(limit))
+        .range_step(5_000.).focusable(true).focus_ring(2., 1., c(ACCENT))
+        .on_step(move |s: &mut State, delta, _| {
+            let to = (i64::from(actual) + i64::from(delta) * 5_000).clamp(0, i64::from(limit)) as u32;
+            s.commit_stream_seek(to);
+        })
+        .on_drag(move |s: &mut State, drag, _| {
+            let width = (drag.w - 2. * pad).max(1.);
+            let relative = ((drag.x - pad) / width).clamp(0., 1.);
+            let to = ((relative * total as f32) as u32).min(limit);
+            match drag.phase {
+                rune::Phase::Up => {
+                    let active = s.scrub.take().is_some_and(|(key, _)| key == KEY);
+                    if active && !drag.cancelled() { s.commit_stream_seek(to); }
+                }
+                rune::Phase::Down => s.scrub = Some((KEY, to)),
+                _ if s.scrub.is_some_and(|(key, _)| key == KEY) => s.scrub = Some((KEY, to)),
+                _ => {}
+            }
+        })
 }
 
 fn orbit_island(s: &State, info: &TransportInfo, width: f32, height: f32, solid: bool) -> El {
@@ -2300,15 +2355,15 @@ pub(crate) fn server_tracks(s: &State, tracks: &[crate::server::Track], hover_re
         let symbol = if playing { "pause" } else { "play" };
         let verb = if playing {
             "Pause"
-        } else if current && stream_phase != Some(Phase::Failed) {
+        } else if current && !matches!(stream_phase, Some(Phase::Failed | Phase::SeekFailed)) {
             "Resume"
         } else {
             "Play"
         };
-        let toggle_current = current && stream_phase != Some(Phase::Failed);
+        let toggle_current = current && !matches!(stream_phase, Some(Phase::Failed | Phase::SeekFailed));
         let enabled = match stream_phase {
-            Some(Phase::Starting) => false,
-            Some(Phase::Failed) => !source.busy,
+            Some(Phase::Starting | Phase::Seeking) => false,
+            Some(Phase::Failed | Phase::SeekFailed) => !source.busy,
             _ => (toggle_current && !audio.loading) || (!current && (!source.busy || source.is_buffering())),
         };
         let downloading = source.connected && !source.busy;
@@ -2373,10 +2428,12 @@ pub(crate) fn server_tracks(s: &State, tracks: &[crate::server::Track], hover_re
                                 if let Some(phase) = stream_phase {
                                     match phase {
                                         Phase::Starting => " · Starting…",
+                                        Phase::Seeking => " · Seeking…",
                                         Phase::Playing => " · Streaming",
                                         Phase::Buffering => " · Buffering…",
                                         Phase::Paused => " · Paused",
                                         Phase::Failed => " · Interrupted",
+                                        Phase::SeekFailed => " · Couldn’t seek",
                                     }
                                 } else if playing {
                                     " · Playing"

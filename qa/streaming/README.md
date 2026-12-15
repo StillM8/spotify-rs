@@ -103,7 +103,39 @@ not a listening session or physical headphone/speaker test.
   throttle the real providers or assert first audio before their HTTP EOF.
 - The Rust regression suite passed 124 tests, with 16 opt-in tests excluded
   from the default run. No Android APK, Windows/macOS device coverage, MP3
-  progressive playback, seek, or automatic reconnect is implied.
+  progressive playback, or automatic reconnect is implied. Subsequent seek
+  work has its own evidence below.
+
+## Desktop raw FLAC seek evidence
+
+```sh
+for case in markers paused pending changed unsupported; do
+  python3 qa/streaming/seek-acceptance.py "$case" --app target/debug/spotify-rune || break
+done
+python3 qa/streaming/check-real-seek.py gonic /path/to/gonic --app target/debug/spotify-rune
+python3 qa/streaming/check-real-seek.py navidrome /path/to/navidrome --app target/debug/spotify-rune
+```
+
+Linux native candidate SHA-256
+`4966dbbfbf57e8c26a105af121f60277c8ff7ab4374a614ade4c9a4fdf17fe69`.
+The inspector released the actual slider. Native ALSA output confirmed 1320 Hz
+near 42 s, 880 Hz near 25 s, and 1760 Hz near 6 s. The opening marker was
+440 Hz, so accidentally replaying from the start cannot pass the backward test.
+All three jumps passed both pinned servers (gonic 0.23.0 and Navidrome 0.65.0)
+and the authenticated controlled fixture. Controlled requests start at byte
+zero in raw FLAC, without Range or timeOffset; the decoder discards the prefix.
+
+- A seek while paused queued the target and emitted no PCM marker until **Play**.
+- The **Stop** button closed a pending seek socket before any body bytes and
+  no stale or automatic restart audio was observed.
+- Changed STREAMINFO failed before any replacement audio or false elapsed
+  position. **Restart track** remained a manual choice. A playable FLAC without
+  a nonzero checksum retained a read-only timeline.
+- 130 Rust regression tests passed; 17 opt-in tests were excluded from that
+  default run. No Android, MP3 seek, byte-range seek, or reconnect claims.
+- The original streaming gate also passed on this candidate: 1320 Hz at
+  94.088 s before response completion, then native Stop closed the actual
+  TCP connection in 0.027 s.
 
 Build the Rust test executable using `cargo test --locked -p spotify-rune --lib
 --no-run` and use the reported executable path. Supply the pinned Linux binary

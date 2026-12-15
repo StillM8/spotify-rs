@@ -120,8 +120,10 @@ Headless rendering needs a compatible GPU adapter; Linux software Vulkan also wo
 - Search for songs, then choose **Play** or **Download**. Compatible desktop raw FLAC can
   start before the full file arrives. MP3 and the Android preview still buffer before playing.
   Desktop streaming shows Starting, Streaming, Buffering, or Stream interrupted; Stop
-  cancels the request, and Retry from start starts a new one. Streamed FLAC cannot seek or
-  automatically resume from the last position yet. **Download** stores the server-provided
+  cancels the request, and Retry from start starts a new one. For compatible desktop FLAC
+  the timeline can seek: the marker previews the target and the clock updates only after
+  the new position is ready. Seeking re-reads raw FLAC within a bounded scan; sources that
+  cannot do this stay read-only. There is no automatic reconnect. **Download** stores the server-provided
   copy separately in your offline library; the server determines whether it is the original.
   The file-size limit is 128 MiB. The server is never modified.
 - [Spotify offline downloads](https://support.spotify.com/us/article/listen-offline/) are separate:

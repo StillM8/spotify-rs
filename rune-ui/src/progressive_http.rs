@@ -155,15 +155,17 @@ async fn pump(
 
 #[cfg(not(target_os = "android"))]
 use crate::{
-    progressive_decode::{DecodeError, FlacInfo, decode_flac},
+    progressive_decode::{DecodeError, FlacIdentity, FlacInfo, StreamSeek, decode_flac_at},
     progressive_pcm::{Consumer, Producer, bridge},
 };
 
-/// All four members belong to this playback generation, not to the library.
+/// The playback generation owns this PCM ring and associated transport lifetime.
 /// Dropping the lifetime guard aborts even if the network is stalled.
 #[cfg(not(target_os = "android"))]
 pub(crate) struct StreamSource {
     pub info: FlacInfo,
+    pub identity: Option<FlacIdentity>,
+    pub start_frame: u64,
     pub pcm: Consumer,
     pub completion: oneshot::Receiver<Result<(), DecodeError>>,
     pub lifetime: StreamLifetime,
@@ -193,6 +195,7 @@ const START_DEADLINE: std::time::Duration = std::time::Duration::from_secs(20);
 pub(crate) async fn run(
     request: reqwest::RequestBuilder,
     mut pending_cancel: oneshot::Receiver<()>,
+    seek: Option<StreamSeek>,
     deliver: impl FnOnce(Result<StreamSource, String>),
 ) {
     use std::{
@@ -215,19 +218,28 @@ pub(crate) async fn run(
     if std::thread::Builder::new()
         .name("server-flac-decode".into())
         .spawn(move || {
-            let stage = RefCell::new(None::<(FlacInfo, Producer, Option<Consumer>)>);
+            let stage = RefCell::new(
+                None::<(
+                    FlacInfo,
+                    Option<FlacIdentity>,
+                    u64,
+                    Producer,
+                    Option<Consumer>,
+                )>,
+            );
             let mut ready = Some(ready_tx);
-            let result = decode_flac(
+            let result = decode_flac_at(
                 encoded,
-                |info| {
+                seek,
+                |info, proof, frame| {
                     let (producer, consumer) =
                         bridge(info.channels.into(), 16_384).ok_or(DecodeError::Unsupported)?;
-                    *stage.borrow_mut() = Some((info, producer, Some(consumer)));
+                    *stage.borrow_mut() = Some((info, proof, frame, producer, Some(consumer)));
                     Ok(())
                 },
                 |samples| {
                     let mut stage = stage.borrow_mut();
-                    let (info, producer, consumer) =
+                    let (info, proof, frame, producer, consumer) =
                         stage.as_mut().ok_or(DecodeError::InvalidFrame)?;
                     let channels = usize::from(info.channels);
                     let mut offset = 0;
@@ -241,7 +253,7 @@ pub(crate) async fn run(
                             if let Some(first) = ready.take() {
                                 let consumer = consumer.take().ok_or(DecodeError::InvalidFrame)?;
                                 first
-                                    .send((*info, consumer))
+                                    .send((*info, *proof, *frame, consumer))
                                     .map_err(|_| DecodeError::Cancelled)?;
                             }
                         } else {
@@ -255,7 +267,7 @@ pub(crate) async fn run(
             );
             // Publish terminal status before the ring can be observed drained.
             let _ = completion_tx.send(result);
-            if let Some((_, producer, _)) = stage.into_inner() {
+            if let Some((_, _, _, producer, _)) = stage.into_inner() {
                 producer.finish();
             }
             drop(ready);
@@ -277,9 +289,11 @@ pub(crate) async fn run(
         first = &mut ready_rx => first,
     };
     match first {
-        Ok((info, pcm)) => {
+        Ok((info, identity, start_frame, pcm)) => {
             deliver(Ok(StreamSource {
                 info,
+                identity,
+                start_frame,
                 pcm,
                 completion,
                 lifetime,
@@ -412,6 +426,67 @@ mod tests {
 
     #[cfg(not(target_os = "android"))]
     #[tokio::test]
+    #[ignore = "requires local TCP and a generated multi-marker FLAC fixture"]
+    async fn seek_http_handoff_first_pcm_is_the_target_marker() {
+        let path = std::env::var_os("RUNE_SEEK_FLAC").expect("set RUNE_SEEK_FLAC");
+        let file = std::fs::read(path).unwrap();
+        let headers = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", file.len());
+        let wire = [headers.as_bytes(), &file].concat();
+        let (first_url, first_peer) = tcp_fixture(wire.clone(), drop);
+        let (first_initial, first_cancel) = oneshot::channel();
+        let (first_ready, first_source) = oneshot::channel();
+        let first_run = tokio::spawn(run(
+            client().get(first_url),
+            first_cancel,
+            None,
+            move |outcome| {
+                let _ = first_ready.send(outcome);
+            },
+        ));
+        let first = first_source.await.unwrap().unwrap();
+        assert_eq!(first.start_frame, 0);
+        let proof = first.identity.unwrap();
+        drop(first_initial);
+        drop(first);
+        first_run.await.unwrap();
+        first_peer.join().unwrap();
+
+        let (next_url, next_peer) = tcp_fixture(wire, drop);
+        let (next_initial, next_cancel) = oneshot::channel();
+        let (next_ready, next_source) = oneshot::channel();
+        let seek = Some(proof.seek(4_000).unwrap());
+        let next_run = tokio::spawn(run(
+            client().get(next_url),
+            next_cancel,
+            seek,
+            move |outcome| {
+                let _ = next_ready.send(outcome);
+            },
+        ));
+        let mut next = next_source.await.unwrap().unwrap();
+        assert_eq!(next.start_frame, 176_400);
+        assert_eq!(next.identity, Some(proof));
+        let mut pcm = [0.; 1024];
+        assert_eq!(next.pcm.pop(&mut pcm), 1024);
+        let hz = |frequency: f32| {
+            let (mut cos, mut sin) = (0.0f32, 0.0f32);
+            for (i, sample) in pcm.iter().enumerate() {
+                let angle = std::f32::consts::TAU * frequency * i as f32 / 44_100.;
+                cos += sample * angle.cos();
+                sin += sample * angle.sin();
+            }
+            cos.hypot(sin)
+        };
+        assert!(hz(880.) > 10.);
+        assert!(hz(880.) > 10. * hz(440.));
+        drop(next_initial);
+        drop(next);
+        next_run.await.unwrap();
+        next_peer.join().unwrap();
+    }
+
+    #[cfg(not(target_os = "android"))]
+    #[tokio::test]
     #[ignore = "requires local TCP and a generated FLAC fixture"]
     async fn session_transfers_cancel_authority_after_first_pcm() {
         let path = std::env::var_os("RUNE_PROGRESSIVE_FLAC").expect("set RUNE_PROGRESSIVE_FLAC");
@@ -425,14 +500,20 @@ mod tests {
         });
         let (initial_guard, pending_cancel) = oneshot::channel();
         let (ready, source) = oneshot::channel();
-        let run = tokio::spawn(run(client().get(url), pending_cancel, move |outcome| {
-            let _ = ready.send(outcome);
-        }));
+        let run = tokio::spawn(run(
+            client().get(url),
+            pending_cancel,
+            None,
+            move |outcome| {
+                let _ = ready.send(outcome);
+            },
+        ));
         let StreamSource {
             mut pcm,
             mut completion,
             lifetime,
             info,
+            ..
         } = tokio::time::timeout(Duration::from_secs(3), source)
             .await
             .unwrap()

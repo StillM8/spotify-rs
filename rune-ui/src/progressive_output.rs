@@ -38,6 +38,14 @@ pub(crate) struct OutputSnapshot {
     pub phase: OutputPhase,
     pub position_ms: u32,
     pub duration_ms: Option<u32>,
+    /// The device has started invoking its callback; silence is still possible.
+    pub device_ready: bool,
+    /// This generation has queued enough audio to start. A paused deck can
+    /// reach this point without consuming any of the sought frames.
+    pub primed: bool,
+    /// This generation has actually supplied PCM to the device callback.
+    /// Zero-valued source samples count; synthetic underrun silence does not.
+    pub first_pcm: bool,
     pub error: Option<String>,
 }
 
@@ -45,6 +53,7 @@ struct Shared {
     paused: AtomicBool,
     stop: AtomicBool,
     starved: AtomicBool,
+    primed: AtomicBool,
     frames: AtomicU64,
     gain: AtomicU32,
     // 0 means the callback has not exhausted producer PCM. Otherwise this
@@ -55,11 +64,12 @@ struct Shared {
 }
 
 impl Shared {
-    fn new(volume: f32) -> Self {
+    fn new(volume: f32, paused: bool) -> Self {
         Self {
-            paused: AtomicBool::new(false),
+            paused: AtomicBool::new(paused),
             stop: AtomicBool::new(false),
             starved: AtomicBool::new(true),
+            primed: AtomicBool::new(false),
             frames: AtomicU64::new(0),
             gain: AtomicU32::new(gain_bits(volume)),
             drain: AtomicU32::new(0),
@@ -95,13 +105,20 @@ pub(crate) struct ProgressiveOutput {
 
 impl ProgressiveOutput {
     pub fn start(source: StreamSource, volume: f32) -> Self {
+        Self::start_paused(source, volume, false)
+    }
+
+    pub fn start_paused(source: StreamSource, volume: f32, paused: bool) -> Self {
         let StreamSource {
             info,
             pcm,
             completion,
             lifetime,
+            ..
         } = source;
-        let shared = Arc::new(Shared::new(volume));
+        // Set the pause gate before the worker can create a device callback.
+        // A seek while paused must never leak an initial chunk.
+        let shared = Arc::new(Shared::new(volume, paused));
         let (sender, result) = mpsc::sync_channel(1);
         let flags = Arc::clone(&shared);
         let launch = thread::Builder::new()
@@ -176,16 +193,17 @@ impl ProgressiveOutput {
                 None,
             )
         });
+        let frames = self.shared.frames.load(Ordering::Acquire);
         OutputSnapshot {
             phase,
-            position_ms: millis(
-                self.shared.frames.load(Ordering::Acquire),
-                self.info.sample_rate,
-            ),
+            position_ms: millis(frames, self.info.sample_rate),
             duration_ms: self
                 .info
                 .total_frames
                 .map(|frames| millis(frames, self.info.sample_rate)),
+            device_ready: self.shared.callbacks.load(Ordering::Relaxed) != 0,
+            primed: self.shared.primed.load(Ordering::Acquire),
+            first_pcm: frames != 0,
             error,
         }
     }
@@ -400,7 +418,6 @@ impl Render {
         shared.callbacks.fetch_add(1, Ordering::Relaxed);
         if shared.stop.load(Ordering::Acquire)
             || shared.device_failed.load(Ordering::Acquire)
-            || shared.paused.load(Ordering::Acquire)
             || shared.drain.load(Ordering::Relaxed) > 0
         {
             output.fill(T::from_sample(0.));
@@ -409,7 +426,19 @@ impl Render {
 
         // A little rebuffer hysteresis avoids alternating one decoded block
         // with silence while a slow server stalls. EOF always releases it.
-        if self.starved && !self.pcm.ready((self.info.sample_rate / 12).max(1) as usize) {
+        let paused = shared.paused.load(Ordering::Acquire);
+        if self.starved && (!paused || !shared.primed.load(Ordering::Relaxed)) {
+            if !self.pcm.ready((self.info.sample_rate / 12).max(1) as usize) {
+                output.fill(T::from_sample(0.));
+                return;
+            }
+            // ready() also accepts an ended producer. An empty ended ring is
+            // not proof of having the desired frames buffered after a seek.
+            if !shared.primed.load(Ordering::Relaxed) && !self.pcm.drained() {
+                shared.primed.store(true, Ordering::Release);
+            }
+        }
+        if paused {
             output.fill(T::from_sample(0.));
             return;
         }
@@ -482,7 +511,7 @@ mod tests {
 
     fn setup(src: u16, dst: u16) -> (crate::progressive_pcm::Producer, Arc<Shared>, Render) {
         let (producer, pcm) = bridge(src as usize, 8).unwrap();
-        let shared = Arc::new(Shared::new(1.));
+        let shared = Arc::new(Shared::new(1., false));
         let info = FlacInfo {
             sample_rate: 48_000,
             channels: src,
@@ -542,6 +571,55 @@ mod tests {
         render.write(&mut out, Duration::ZERO);
         assert_eq!(out, [0.; 4]);
         assert_eq!(shared.frames.load(Ordering::Relaxed), 2);
+    }
+
+    #[test]
+    fn initial_pause_allows_priming_without_advancing_or_emitting_pcm() {
+        let (mut producer, pcm) = bridge(1, 8).unwrap();
+        let shared = Arc::new(Shared::new(1., true));
+        let info = FlacInfo {
+            sample_rate: 48_000,
+            channels: 1,
+            total_frames: None,
+        };
+        let mut render = Render::new(pcm, info, 2, &shared);
+        let mut out = [9.; 8];
+        render.write(&mut out, Duration::ZERO);
+        assert_eq!(out, [0.; 8]);
+        assert_eq!(shared.callbacks.load(Ordering::Relaxed), 1);
+        assert!(!shared.primed.load(Ordering::Acquire));
+        assert_eq!(producer.push(&[0., 0.75, -0.5, 0.25]), 4);
+        render.write(&mut out, Duration::ZERO);
+        assert!(shared.primed.load(Ordering::Acquire));
+        assert_eq!(shared.frames.load(Ordering::Acquire), 0);
+        assert_eq!(out, [0.; 8]);
+
+        shared.paused.store(false, Ordering::Release);
+        render.write(&mut out, Duration::ZERO);
+        assert_eq!(out, [0., 0., 0.75, 0.75, -0.5, -0.5, 0.25, 0.25]);
+        assert_eq!(shared.frames.load(Ordering::Acquire), 4);
+        assert_eq!(
+            millis(shared.frames.load(Ordering::Acquire), info.sample_rate),
+            0
+        );
+    }
+
+    #[test]
+    fn an_empty_finished_ring_does_not_count_as_seek_ready() {
+        let (producer, pcm) = bridge(1, 8).unwrap();
+        producer.finish();
+        let shared = Arc::new(Shared::new(1., true));
+        let info = FlacInfo {
+            sample_rate: 48_000,
+            channels: 1,
+            total_frames: None,
+        };
+        let mut render = Render::new(pcm, info, 2, &shared);
+        let mut out = [9.; 8];
+        render.write(&mut out, Duration::ZERO);
+        assert_eq!(out, [0.; 8]);
+        assert!(!shared.primed.load(Ordering::Acquire));
+        assert_eq!(shared.frames.load(Ordering::Acquire), 0);
     }
 
     #[test]

@@ -120,6 +120,27 @@ enum Action {
     Search(String),
     Browse,
     Audio(Track, bool, Option<PathBuf>),
+    #[cfg(not(target_os = "android"))]
+    Seek(Track, crate::progressive_decode::StreamSeek),
+}
+
+impl Action {
+    #[cfg(not(target_os = "android"))]
+    fn stream_spec(&self) -> Option<(&Track, Option<crate::progressive_decode::StreamSeek>)> {
+        match self {
+            Self::Audio(track, false, _) if track.can_stream() => Some((track, None)),
+            Self::Seek(track, seek) => Some((track, Some(*seek))),
+            _ => None,
+        }
+    }
+
+    fn is_playback(&self) -> bool {
+        #[cfg(not(target_os = "android"))]
+        if self.stream_spec().is_some() {
+            return true;
+        }
+        matches!(self, Self::Audio(_, false, _))
+    }
 }
 
 struct Connection {
@@ -360,6 +381,34 @@ impl Source {
         self.dispatch(Action::Audio(track, save, dir), status);
     }
 
+    /// Start a fresh authenticated raw representation for the current
+    /// authorized track. This is initiated only by an explicit user seek.
+    #[cfg(not(target_os = "android"))]
+    pub(crate) fn request_seek(
+        &mut self,
+        track: Track,
+        target_ms: u32,
+        identity: crate::progressive_decode::FlacIdentity,
+    ) -> Result<(), String> {
+        if !self.connected || self.connection.is_none() {
+            return Err("Reconnect to your server before seeking.".into());
+        }
+        if !track.can_stream() {
+            return Err("This server track does not support progressive seeking.".into());
+        }
+        let seek = identity.seek(target_ms).map_err(|error| error.to_string())?;
+        if self.busy && !self.is_buffering() {
+            return Err("The server is busy. Try seeking again when the current request finishes.".into());
+        }
+        self.cancel_playback();
+        self.dispatch(Action::Seek(track, seek), "Seeking in the FLAC stream…");
+        if self.is_buffering() {
+            Ok(())
+        } else {
+            Err(self.status.clone())
+        }
+    }
+
     pub fn is_buffering(&self) -> bool {
         self.replies.as_ref().is_some_and(|request| request.playback)
     }
@@ -382,7 +431,7 @@ impl Source {
             return;
         };
         let (send, receive) = mpsc::channel();
-        let playback = matches!(&action, Action::Audio(_, false, _));
+        let playback = action.is_playback();
         let (cancel, mut cancelled) = tokio::sync::oneshot::channel();
         self.replies = Some(PendingRequest {
             results: receive,
@@ -406,9 +455,7 @@ impl Source {
                 };
                 runtime.block_on(async {
                     #[cfg(not(target_os = "android"))]
-                    if let Action::Audio(track, false, _) = &action
-                        && track.can_stream()
-                    {
+                    if let Some((track, seek)) = action.stream_spec() {
                         let request = connection.client(true).and_then(|client| {
                             connection.request(
                                 &client,
@@ -419,7 +466,7 @@ impl Source {
                         match request {
                             Ok(request) => {
                                 let track = track.clone();
-                                crate::progressive_http::run(request, cancelled, move |outcome| {
+                                crate::progressive_http::run(request, cancelled, seek, move |outcome| {
                                     let _ =
                                         send.send(outcome.map(|stream| Reply::Stream(stream, track)));
                                 })
@@ -541,6 +588,8 @@ impl Connection {
     async fn execute(&self, action: Action) -> Result<Reply, String> {
         let client = self.client(false)?;
         match action {
+            #[cfg(not(target_os = "android"))]
+            Action::Seek(_, _) => Err("Seeking requires an active progressive stream.".into()),
             Action::Connect => {
                 let response = self.get(&client, "ping", &[]).await?;
                 envelope(response).await?;

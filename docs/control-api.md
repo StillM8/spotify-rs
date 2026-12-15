@@ -84,7 +84,9 @@ rune_curl -H 'Content-Type: application/json' \
 | `stop` | Stop local audio |
 
 The API controls Sillypee's own local audio, including compatible OpenSubsonic audio. Use
-the capability flags: progressive FLAC advertises no seek, skip, shuffle or repeat.
+the capability flags: compatible progressive FLAC may advertise seek, but not skip,
+shuffle or repeat. A seek request can be accepted before it completes; position remains
+at the confirmed audio until the new point is ready. Unsupported streams remain read-only.
 Spotify controls stay inside the app, and the API does not export Spotify data or control the
 Free Web Player. There are no endpoints for launching arbitrary
 files or URLs, entering account credentials, uploading music, or administering a music server.

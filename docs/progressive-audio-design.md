@@ -10,9 +10,29 @@ The desktop FLAC path requests raw FLAC and feeds decoded frames to CPAL without
 4. Move ownership of the cancellation signal into a playback session at the handoff from buffering to ready; ending the initial request is not proof that a live transfer was stopped. Attach a monotonically changing playback generation so old decoder frames and callbacks are rejected after stop, replacement, profile changes, or disconnect. Release buffers when workers finish.
 5. Distinguish successful EOF from invalid/truncated input and a network stall. On a fresh stream, hide seek and report a real buffering state rather than moving the clock optimistically.
 
-## Seek/reconnect is a separate milestone
+## Manual seeking for compatible desktop FLAC
 
-Treat raw and transcoded URIs as separate representations. A server accepting or ignoring offset is not evidence of the position that was played. Require decoded markers in the resulting audio. Byte range reuse requires an exact valid Content-Range and stable representation; a full 200 restarts the response. Preserve Sillypee's current direct server connection model and do not introduce an internet relay.
+Manual seek opens a new authentic raw FLAC response and discards decoded PCM up
+to the requested source frame. It does not ask the server to honor timeOffset
+or guess a byte range from bitrate. The original and replacement FLAC STREAMINFO
+must agree, including a declared nonzero PCM checksum and known frame count.
+The decoder checks frame ordering and keeps normal data/EOF validation; the
+declared checksum is an identity check, not proof of the entire download before playing.
+This v1 path only enables a slider when the track's range fits the 15-minute
+scan scope. A seek scan is limited to 32 MiB and the normal priming deadline;
+slow, changed, or oversized responses fail without moving the confirmed clock.
+
+The player keeps the requested target separate from the last played time until
+the replacement deck reports real output. For a paused seek, the target is
+committed when it has valid buffered PCM and an open output device, without
+playing until **Play**. Replacing the old generation closes its request and
+invalidates its output. Stop cancels the currently pending seek or stream. After
+failure, **Restart track** only acts on a user press.
+
+Range-based acceleration and automatic reconnect remain separate milestones.
+Raw and transcoded URIs are different representations. A server accepting an
+offset is not evidence of playback position; require decoded markers. Byte-range
+reuse requires an exact valid Content-Range and a stable representation.
 
 ## Verification
 
@@ -36,7 +56,7 @@ temporary buffer stall. It requires mono/stereo FLAC and an output device that
 accepts the file's rate; it does not advertise bit-perfect or local crossfade/EQ
 processing for streamed audio. Stop invalidates the current callback and
 HTTP owner; a host may still have its last already-submitted audio buffer.
-Seek, automatic resume and MP3 progressive decode are separate work.
+Automatic resume, Range-based acceleration and MP3 progressive decode are separate work.
 
 The opt-in long test runs the Rust decoder against the synthetic throttled
 loopback source. It checks 440 Hz early and 1320 Hz after 92 actual seconds,

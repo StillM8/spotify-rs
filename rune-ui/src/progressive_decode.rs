@@ -26,6 +26,52 @@ const EOF: u8 = 1;
 const ABORTED: u8 = 2;
 const FAILED: u8 = 3;
 const LIMITED: u8 = 4;
+const SEEK_LIMITED: u8 = 5;
+const MAX_SEEK_BYTES: usize = 32 * 1024 * 1024;
+const MAX_SEEK_MS: u32 = 15 * 60 * 1_000;
+
+/// Full STREAMINFO identity: format, declared sample span, block sizes and
+/// standard FLAC whole-stream PCM digest. Never looks at title or track ID.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct FlacIdentity {
+    streaminfo: [u8; 34],
+    rate: u32,
+    frames: u64,
+}
+
+impl FlacIdentity {
+    pub(crate) fn max_seek_ms(self) -> u32 {
+        (((self.frames - 1) * 1_000 / u64::from(self.rate)).min(u64::from(MAX_SEEK_MS))) as u32
+    }
+
+    pub(crate) fn seek(self, ms: u32) -> Result<StreamSeek, DecodeError> {
+        if ms > self.max_seek_ms() {
+            return Err(DecodeError::SeekOutside);
+        }
+        Ok(StreamSeek {
+            identity: self,
+            frame: u64::from(ms) * u64::from(self.rate) / 1_000,
+        })
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct StreamSeek {
+    identity: FlacIdentity,
+    frame: u64,
+}
+
+fn identity(prefix: &[u8; 42], info: FlacInfo) -> Option<FlacIdentity> {
+    let frames = info.total_frames?;
+    if prefix[26..42].iter().all(|byte| *byte == 0) {
+        return None;
+    }
+    Some(FlacIdentity {
+        streaminfo: prefix[8..42].try_into().expect("STREAMINFO layout"),
+        rate: info.sample_rate,
+        frames,
+    })
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct FlacInfo {
@@ -45,6 +91,9 @@ pub(crate) enum DecodeError {
     InvalidFrame,
     Truncated,
     UnverifiedEnd,
+    SeekChanged,
+    SeekOutside,
+    SeekBudget,
 }
 
 impl std::fmt::Display for DecodeError {
@@ -60,6 +109,9 @@ impl std::fmt::Display for DecodeError {
             Self::InputLimit => "The FLAC header or frame exceeds the streaming safety limit.",
             Self::InvalidFrame => "The FLAC frame is incomplete, corrupt, or out of order.",
             Self::Truncated => "The FLAC transfer ended before all frames arrived.",
+            Self::SeekChanged => "The server returned a different FLAC version. Start the track again before seeking.",
+            Self::SeekOutside => "That position is outside the supported server seek range.",
+            Self::SeekBudget => "Seeking to that position would require reading more than 32 MiB from the server.",
             Self::UnverifiedEnd => {
                 "The FLAC stream ended without a verifiable frame count or checksum."
             }
@@ -75,6 +127,7 @@ fn read_header(reader: &mut impl Read, bytes: &mut [u8]) -> Result<(), DecodeErr
         io::ErrorKind::UnexpectedEof => DecodeError::Truncated,
         io::ErrorKind::Unsupported => DecodeError::NotFlac,
         io::ErrorKind::PermissionDenied => DecodeError::AccessDenied,
+        io::ErrorKind::FileTooLarge => DecodeError::SeekBudget,
         _ => DecodeError::Input,
     })
 }
@@ -136,6 +189,32 @@ fn header(reader: &mut impl Read) -> Result<([u8; 42], FlacInfo), DecodeError> {
     ))
 }
 
+/// Shared with the decoder so the absolute seek scan limit (including
+/// metadata) is removed only once the target frame is successfully decoded.
+struct ScanBudget<R> {
+    inner: R,
+    seek_remaining: Option<Arc<AtomicUsize>>,
+}
+
+impl<R: Read> Read for ScanBudget<R> {
+    fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+        let Some(remaining) = &self.seek_remaining else {
+            return self.inner.read(out);
+        };
+        let budget = remaining.load(Relaxed);
+        if out.is_empty() || budget == usize::MAX {
+            return self.inner.read(out);
+        }
+        if budget == 0 {
+            return Err(io::ErrorKind::FileTooLarge.into());
+        }
+        let cap = out.len().min(budget);
+        let got = self.inner.read(&mut out[..cap])?;
+        remaining.store(budget - got, Relaxed);
+        Ok(got)
+    }
+}
+
 #[derive(Default)]
 struct Evidence {
     state: AtomicU8,
@@ -171,6 +250,9 @@ impl<R: Read> Read for Metered<R> {
             Err(e) if e.kind() == io::ErrorKind::ConnectionAborted => {
                 self.evidence.state.store(ABORTED, Relaxed);
             }
+            Err(e) if e.kind() == io::ErrorKind::FileTooLarge => {
+                self.evidence.state.store(SEEK_LIMITED, Relaxed);
+            }
             Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
             Err(_) => self.evidence.state.store(FAILED, Relaxed),
         }
@@ -183,6 +265,7 @@ fn terminal_input(evidence: &Evidence) -> Option<DecodeError> {
         ABORTED => Some(DecodeError::Cancelled),
         FAILED => Some(DecodeError::Input),
         LIMITED => Some(DecodeError::InputLimit),
+        SEEK_LIMITED => Some(DecodeError::SeekBudget),
         _ => None,
     }
 }
@@ -191,12 +274,36 @@ fn terminal_input(evidence: &Evidence) -> Option<DecodeError> {
 /// of whole interleaved frames to emit. Callbacks run only on this worker.
 /// An encoded reader must return zero only on genuine transport completion;
 /// signal cancellation with ConnectionAborted and failure with another error.
+#[cfg(test)]
 pub(crate) fn decode_flac<R: Read + Send + 'static>(
-    mut input: R,
+    input: R,
     ready: impl FnOnce(FlacInfo) -> Result<(), DecodeError>,
+    emit: impl FnMut(&[f32]) -> Result<(), DecodeError>,
+) -> Result<(), DecodeError> {
+    decode_flac_at(input, None, |info, _, _| ready(info), emit)
+}
+
+pub(crate) fn decode_flac_at<R: Read + Send + 'static>(
+    input: R,
+    seek: Option<StreamSeek>,
+    ready: impl FnOnce(FlacInfo, Option<FlacIdentity>, u64) -> Result<(), DecodeError>,
     mut emit: impl FnMut(&[f32]) -> Result<(), DecodeError>,
 ) -> Result<(), DecodeError> {
+    let seek_remaining = seek.map(|_| Arc::new(AtomicUsize::new(MAX_SEEK_BYTES)));
+    let mut input = ScanBudget {
+        inner: input,
+        seek_remaining: seek_remaining.clone(),
+    };
     let (prefix, info) = header(&mut input)?;
+    let proof = identity(&prefix, info);
+    let start_frame = if let Some(seek) = seek {
+        if proof != Some(seek.identity) {
+            return Err(DecodeError::SeekChanged);
+        }
+        seek.frame
+    } else {
+        0
+    };
     let evidence = Arc::new(Evidence::default());
     evidence.remaining.store(MAX_PACKET_READ, Relaxed);
     let input = Metered {
@@ -256,8 +363,16 @@ pub(crate) fn decode_flac<R: Read + Send + 'static>(
         if info.total_frames.is_some_and(|total| frames > total) {
             return Err(DecodeError::InvalidFrame);
         }
+        if frames <= start_frame {
+            // Decode whole FLAC packets in order to retain checksum validation,
+            // but withhold all PCM before the exact confirmed target frame.
+            continue;
+        }
         if let Some(ready) = ready.take() {
-            ready(info)?;
+            if let Some(remaining) = &seek_remaining {
+                remaining.store(usize::MAX, Relaxed);
+            }
+            ready(info, proof, start_frame)?;
         }
         let needed = audio.frames() * info.channels as usize;
         if samples
@@ -268,10 +383,8 @@ pub(crate) fn decode_flac<R: Read + Send + 'static>(
         }
         let samples = samples.as_mut().expect("sized for this frame");
         samples.copy_interleaved_ref(audio);
-        for chunk in samples
-            .samples()
-            .chunks(MAX_EMIT_FRAMES * info.channels as usize)
-        {
+        let skip = start_frame.saturating_sub(packet.ts()) as usize * info.channels as usize;
+        for chunk in samples.samples()[skip..].chunks(MAX_EMIT_FRAMES * info.channels as usize) {
             emit(chunk)?;
         }
     }
@@ -507,6 +620,93 @@ mod tests {
             decode_flac(Cursor::new(b"mp3!"), pass, |_| Ok(())),
             Err(DecodeError::NotFlac)
         );
+    }
+
+    #[test]
+    fn seek_emits_exact_suffix_at_a_non_packet_boundary() {
+        let proof = Cell::new(None);
+        let mut full = Vec::new();
+        decode_flac_at(
+            Cursor::new(TONE),
+            None,
+            |_, id, start| {
+                assert_eq!(start, 0);
+                proof.set(id);
+                Ok(())
+            },
+            |pcm| {
+                full.extend_from_slice(pcm);
+                Ok(())
+            },
+        )
+        .unwrap();
+        let id = proof.get().unwrap();
+        assert_eq!(id.max_seek_ms(), 249);
+        assert!(matches!(id.seek(250), Err(DecodeError::SeekOutside)));
+        let mut suffix = Vec::new();
+        let start = 584;
+        decode_flac_at(
+            Cursor::new(TONE),
+            Some(id.seek(73).unwrap()),
+            |_, second, frame| {
+                assert_eq!(second, Some(id));
+                assert_eq!(frame, start);
+                Ok(())
+            },
+            |pcm| {
+                suffix.extend_from_slice(pcm);
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(&full[start as usize..], suffix);
+    }
+
+    #[test]
+    fn seek_rejects_changed_or_unverifiable_stream_before_pcm() {
+        let (prefix, info) = header(&mut Cursor::new(TONE)).unwrap();
+        let proof = identity(&prefix, info).unwrap();
+        let never = |_, _, _| panic!("unexpected PCM readiness");
+        let no_pcm = |_: &[f32]| panic!("seek emitted unverified PCM");
+        let mut changed = TONE.to_vec();
+        changed[26] ^= 0x01;
+        assert_eq!(
+            decode_flac_at(
+                Cursor::new(changed.clone()),
+                Some(proof.seek(73).unwrap()),
+                never,
+                no_pcm
+            ),
+            Err(DecodeError::SeekChanged)
+        );
+        changed[26..42].fill(0);
+        assert_eq!(
+            decode_flac_at(
+                Cursor::new(changed),
+                Some(proof.seek(73).unwrap()),
+                never,
+                no_pcm
+            ),
+            Err(DecodeError::SeekChanged)
+        );
+    }
+
+    #[test]
+    fn seek_scan_limit_rejects_more_input_until_target_is_reached() {
+        let remaining = Arc::new(AtomicUsize::new(3));
+        let mut input = ScanBudget {
+            inner: Cursor::new(TONE),
+            seek_remaining: Some(remaining.clone()),
+        };
+        let mut bytes = [0; 5];
+        assert_eq!(input.read(&mut bytes).unwrap(), 3);
+        assert_eq!(
+            input.read(&mut bytes).unwrap_err().kind(),
+            io::ErrorKind::FileTooLarge
+        );
+        remaining.store(usize::MAX, Relaxed);
+        assert_eq!(input.read(&mut bytes).unwrap(), 5);
+        assert_eq!(&bytes, &TONE[3..8]);
     }
 
     #[test]

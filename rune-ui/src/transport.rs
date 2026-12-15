@@ -192,7 +192,7 @@ impl State {
                 duration_ms: stream.duration_ms.unwrap_or(0),
                 can_play: stream.phase.can_toggle(),
                 can_skip: false,
-                can_seek: false,
+                can_seek: stream.seek_limit_ms.is_some(),
                 can_toggle_modes: false,
                 shuffle: false,
                 repeat: "off",
