@@ -28,6 +28,12 @@ mod profile_runtime;
 mod profile_view;
 mod profiles;
 #[cfg(test)]
+mod progressive_decode;
+#[cfg(test)]
+mod progressive_http;
+#[cfg(test)]
+mod progressive_pcm;
+#[cfg(test)]
 mod queue_order;
 mod row_actions;
 mod search_view;

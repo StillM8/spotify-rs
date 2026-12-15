@@ -5261,6 +5261,8 @@ dependencies = [
  "rune",
  "serde",
  "serde_json",
+ "symphonia-bundle-flac",
+ "symphonia-core",
  "tempfile",
  "tokio",
  "url",

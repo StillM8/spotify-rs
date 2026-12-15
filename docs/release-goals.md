@@ -7,6 +7,7 @@ Rune stays free and shares one core across desktop and Android. Local and home-s
 See the [design notes](progressive-audio-design.md) and [PCM and socket acceptance harness](../qa/streaming/README.md).
 
 - [x] Add cancellation for pending server playback during Stop, track replacement and profile changes. A loopback fixture verified TCP closure and no old playback when switching back to a profile. The cancel button passed a narrow Rune UI test. Disconnect and source handoff use the same cancellation path; physical-device retesting stays open.
+- [x] Build and test the experimental HTTP, FLAC and PCM-ring components together against a loopback response. This is decoder output, not device playback.
 - [ ] Start decoded audio before the response finishes, with a bounded buffer. On a healthy throttled connection, hear or capture valid PCM past 90 seconds wall time. A paused or stalled decoder must not grow memory indefinitely or block the UI.
 - [ ] Verify seek/reconnect with distinct markers in an actual recording. Track raw, fresh transcode and warmed transcode separately. Check 206/Content-Range and the representation before partial reuse. Disable seek for paths that can't prove it; don't fake it by changing the slider.
 - [ ] Separately verify authorized downloads and cold-start offline playback. Test disabled downloads and server transcodes; call a file original only when its bytes match.
