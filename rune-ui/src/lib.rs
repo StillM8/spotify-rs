@@ -27,6 +27,8 @@ mod profile_card;
 mod profile_runtime;
 mod profile_view;
 mod profiles;
+#[cfg(test)]
+mod queue_order;
 mod row_actions;
 mod search_view;
 mod server;
@@ -359,7 +361,7 @@ mod navigation_tests {
     use rune::{Env, Runtime};
     use state::Page;
 
-    fn click(rt: &mut Runtime<State>, key: &str) {
+    pub(super) fn click(rt: &mut Runtime<State>, key: &str) {
         for _ in 0..21 {
             rt.frame(1.0 / 60.0);
         }

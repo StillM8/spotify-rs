@@ -39,7 +39,14 @@ pub struct Source {
     downloads_dir: Option<PathBuf>,
     proxy: Option<Url>,
     connection: Option<Arc<Connection>>,
-    replies: Option<mpsc::Receiver<Result<Reply, String>>>,
+    replies: Option<PendingRequest>,
+}
+
+struct PendingRequest {
+    results: mpsc::Receiver<Result<Reply, String>>,
+    // Dropping this handle cancels the HTTP future, not just delivery of its result.
+    _cancel: tokio::sync::oneshot::Sender<()>,
+    playback: bool,
 }
 
 impl Default for Source {
@@ -321,6 +328,9 @@ impl Source {
         if !self.connected || track.ext().is_none() {
             return;
         }
+        if !save {
+            self.cancel_playback();
+        }
         let dir = if save {
             match self.downloads_dir.clone() {
                 Some(root) => Some(root),
@@ -342,6 +352,20 @@ impl Source {
         );
     }
 
+    pub fn is_buffering(&self) -> bool {
+        self.replies.as_ref().is_some_and(|request| request.playback)
+    }
+
+    pub fn cancel_playback(&mut self) -> bool {
+        if !self.is_buffering() {
+            return false;
+        }
+        self.replies = None;
+        self.busy = false;
+        self.status.clear();
+        true
+    }
+
     fn dispatch(&mut self, action: Action, status: &str) {
         if self.busy {
             return;
@@ -350,7 +374,13 @@ impl Source {
             return;
         };
         let (send, receive) = mpsc::channel();
-        self.replies = Some(receive);
+        let playback = matches!(&action, Action::Audio(_, false, _));
+        let (cancel, mut cancelled) = tokio::sync::oneshot::channel();
+        self.replies = Some(PendingRequest {
+            results: receive,
+            _cancel: cancel,
+            playback,
+        });
         self.busy = true;
         self.status = status.into();
         if std::thread::Builder::new()
@@ -360,7 +390,13 @@ impl Source {
                     .enable_all()
                     .build()
                     .map_err(|_| "Couldn’t start the network worker.".to_string())
-                    .and_then(|runtime| runtime.block_on(connection.execute(action)));
+                    .and_then(|runtime| runtime.block_on(async {
+                        tokio::select! {
+                            biased;
+                            _ = &mut cancelled => Err("Request cancelled.".into()),
+                            reply = connection.execute(action) => reply,
+                        }
+                    }));
                 let _ = send.send(result);
             })
             .is_err()
@@ -372,7 +408,7 @@ impl Source {
     }
 
     pub fn poll(&mut self) -> Option<Result<Reply, String>> {
-        let reply = match self.replies.as_ref()?.try_recv() {
+        let reply = match self.replies.as_ref()?.results.try_recv() {
             Ok(value) => value,
             Err(mpsc::TryRecvError::Disconnected) => Err("The server request stopped.".into()),
             Err(mpsc::TryRecvError::Empty) => return None,
@@ -714,6 +750,183 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    #[ignore = "requires an isolated OpenSubsonic fixture with verified original downloads"]
+    fn explicit_download_matches_fixture_and_enters_only_the_local_library() {
+        let address = std::env::var("RUNE_BROWSE_FIXTURE").unwrap();
+        let expected = std::env::var("RUNE_BROWSE_TITLE").unwrap();
+        let original = std::env::var_os("RUNE_BROWSE_ORIGINAL").unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = crate::state::State::new();
+        state.source.scope(Some(dir.path()), false);
+        state.source.address = TextEdit::new(address);
+        state.source.username = TextEdit::new("admin");
+        state.source.password = SecretInput::new("admin");
+        state.source.connect();
+        let settle = |state: &mut crate::state::State| {
+            let until = std::time::Instant::now() + Duration::from_secs(10);
+            while state.source.busy {
+                assert!(std::time::Instant::now() < until, "fixture timed out");
+                state.poll_source();
+                std::thread::sleep(Duration::from_millis(12));
+            }
+        };
+        settle(&mut state);
+        assert!(state.source.connected, "{}", state.source.status);
+        state.source.query = TextEdit::new(&expected);
+        state.source.search();
+        settle(&mut state);
+        let track = state.source.tracks.iter().find(|track| track.title == expected)
+            .expect("fixture recording was not found").clone();
+        state.source.request(track, true);
+        settle(&mut state);
+        let entries = state.library.entries();
+        assert_eq!(entries.len(), 1, "{}", state.source.status);
+        assert!(entries[0].path.starts_with(dir.path().join("downloads")));
+        assert_eq!(fs::read(&entries[0].path).unwrap(), fs::read(original).unwrap());
+        assert!(state.local_audio.snapshot().path.is_none());
+        assert!(!state.discovery.catalog.entries().iter().any(|record| record.title == expected));
+    }
+
+    #[test]
+    #[ignore = "requires a local TCP socket"]
+    fn playback_changes_close_pending_audio_connections() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let (ready, requests) = mpsc::channel();
+        let (closed, connections) = mpsc::channel();
+        let fixture = std::thread::spawn(move || {
+            for expected_id in ["old", "next", "profile"] {
+                let deadline = std::time::Instant::now() + Duration::from_secs(10);
+                let mut peer = loop {
+                    match listener.accept() {
+                        Ok((peer, _)) => break peer,
+                        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                            assert!(std::time::Instant::now() < deadline, "request never arrived");
+                            std::thread::sleep(Duration::from_millis(10));
+                        }
+                        Err(error) => panic!("accept failed: {error}"),
+                    }
+                };
+                peer.set_nonblocking(false).unwrap();
+                peer.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+                peer.set_write_timeout(Some(Duration::from_secs(3))).unwrap();
+                let mut request = Vec::new();
+                while !request.ends_with(b"\r\n\r\n") {
+                    assert!(request.len() < 8192);
+                    let mut byte = [0];
+                    peer.read_exact(&mut byte).unwrap();
+                    request.push(byte[0]);
+                }
+                let line = std::str::from_utf8(&request).unwrap().lines().next().unwrap();
+                assert!(line.starts_with("GET /rest/stream.view?"));
+                assert!(line.split(['?', '&', ' ']).any(|item| item == format!("id={expected_id}")));
+                // Keep an incomplete valid FLAC response open until Rune closes the peer.
+                peer.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 4096\r\nContent-Type: audio/flac\r\n\r\nfLaC").unwrap();
+                ready.send(expected_id).unwrap();
+                assert_eq!(peer.read(&mut [0]).unwrap(), 0, "client left the request open");
+                closed.send(expected_id).unwrap();
+            }
+        });
+
+        let mut state = crate::state::State::new();
+        state.source = Source {
+            connected: true,
+            connection: Some(Arc::new(Connection {
+                base: Url::parse(&format!("http://{address}/")).unwrap(),
+                auth: Auth::Salted {
+                    user: "fixture".into(),
+                    secret: SecretString::new("loopback-test-only"),
+                },
+                proxy: None,
+            })),
+            ..Source::default()
+        };
+        let track = |id: &str| Track {
+            id: id.into(),
+            title: id.into(),
+            suffix: "flac".into(),
+            artist: String::new(),
+        };
+        let wait = Duration::from_secs(8);
+        state.source.request(track("old"), false);
+        assert_eq!(requests.recv_timeout(wait).unwrap(), "old");
+        assert!(state.source.is_buffering());
+
+        state.source.request(track("next"), false);
+        assert_eq!(connections.recv_timeout(wait).unwrap(), "old");
+        assert_eq!(requests.recv_timeout(wait).unwrap(), "next");
+
+        assert!(state.apply_transport(crate::transport::Action::Stop));
+        assert_eq!(connections.recv_timeout(wait).unwrap(), "next");
+        assert!(!state.source.busy);
+        assert!(!state.poll_source());
+        assert!(state.source.current_track.is_none());
+
+        state.local_only = true;
+        let original_profile = state.profiles.active().id.clone();
+        let other_profile = state.profiles.create("Another listener").unwrap();
+        state.source.request(track("profile"), false);
+        assert_eq!(requests.recv_timeout(wait).unwrap(), "profile");
+        state.activate_profile(&other_profile);
+        assert_eq!(connections.recv_timeout(wait).unwrap(), "profile");
+        state.activate_profile(&original_profile);
+        assert!(state.source.connected);
+        assert!(!state.source.busy);
+        assert!(!state.poll_source(), "a parked profile resurrected an old request");
+        assert!(state.source.current_track.is_none());
+        fixture.join().unwrap();
+    }
+
+    #[test]
+    fn phone_sources_cancel_button_clears_buffering() {
+        use crate::state::{Page, State};
+        use rune::{Env, Runtime};
+
+        let (_sender, results) = mpsc::channel();
+        let (cancel, mut cancelled) = tokio::sync::oneshot::channel();
+        let mut state = State::new();
+        state.local_only = true;
+        state.source = Source {
+            connected: true,
+            busy: true,
+            replies: Some(PendingRequest {
+                results,
+                _cancel: cancel,
+                playback: true,
+            }),
+            ..Source::default()
+        };
+        state.navigate(Page::Sources);
+        let mut runtime = Runtime::new(state, crate::view::render, (390., 844.), Env::new(true, 1.));
+        runtime.frame(0.);
+        crate::navigation_tests::click(&mut runtime, "source-cancel-play");
+        assert!(!runtime.state.source.is_buffering());
+        assert!(runtime.find("source-cancel-play").is_none());
+        assert!(matches!(cancelled.try_recv(), Err(tokio::sync::oneshot::error::TryRecvError::Closed)));
+    }
+
+    #[test]
+    fn cancel_playback_does_not_cancel_a_pending_download() {
+        let (_sender, results) = mpsc::channel();
+        let (cancel, mut cancelled) = tokio::sync::oneshot::channel();
+        let mut source = Source {
+            busy: true,
+            replies: Some(PendingRequest { results, _cancel: cancel, playback: false }),
+            ..Source::default()
+        };
+        assert!(!source.cancel_playback());
+        assert!(source.busy);
+        assert!(matches!(cancelled.try_recv(), Err(tokio::sync::oneshot::error::TryRecvError::Empty)));
+        source.disconnect();
+        assert!(matches!(cancelled.try_recv(), Err(tokio::sync::oneshot::error::TryRecvError::Closed)));
+    }
+
     #[test]
     fn preserves_prefix_and_rejects_insecure_servers() {
         assert_eq!(

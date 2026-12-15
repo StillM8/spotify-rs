@@ -336,6 +336,7 @@ impl State {
 
     fn play_local_inner(&mut self, path: std::path::PathBuf, look_for_cover: bool) {
         if look_for_cover {
+            self.source.cancel_playback();
             self.local_covers.request(&path);
         }
         if self.premium && self.playback.as_ref().is_some_and(|v| v.is_playing) {
@@ -528,6 +529,7 @@ impl State {
 
     pub fn open(&mut self, uri: String) {
         self.library_drawer_open = false;
+        self.source.cancel_playback();
         self.local_audio.stop();
         self.transport.use_spotify();
         self.last_uri = Some(uri);
@@ -556,6 +558,7 @@ impl State {
         };
         let uri = item.uri.clone();
         if self.premium && !self.demo {
+            self.source.cancel_playback();
             self.local_audio.stop();
             self.transport.use_spotify();
             let uris = list.iter().map(|t| t.uri.clone()).collect();
@@ -572,6 +575,7 @@ impl State {
     pub fn play_context(&mut self, uri: String) {
         self.library_drawer_open = false;
         if self.premium && !self.demo {
+            self.source.cancel_playback();
             self.local_audio.stop();
             self.transport.use_spotify();
             self.last_uri = Some(uri.clone());

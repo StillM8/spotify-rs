@@ -5,7 +5,7 @@ The Android app uses the same Rust state, views, local decoder, and OpenSubsonic
 - Package: `com.stillm8.runemusic.preview`. The phone build is ARM64 (Android 8.0 or newer). The x86_64 variant is for emulator testing.
 - Local audio uses Android's document picker for MP3/FLAC, copies only the selected file into the active profile, and plays the copy. Deleting a library entry does not delete the source file. Imported audio is app-private and doesn't survive uninstall.
 - OpenSubsonic connections require HTTPS (HTTP is available for loopback fixtures). The preview uses the existing buffered server playback and does not claim progressive streaming.
-- Spotify opens the official service. There is no in-app Spotify login/playback in the Android preview. Background audio, lock-screen controls, and native phone/device coverage are not release-tested.
+- Spotify playback opens the official service. The separate Spotify Library shelf can sign in for personal testing, but does not play Spotify audio. Background audio, lock-screen controls, and physical phone coverage are not release-tested.
 - Android owns system bars, document picker, and its keyboard. The Rune UI respects their insets. The preview does not need broad filesystem permissions.
 
 ## Building

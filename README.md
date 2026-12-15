@@ -2,6 +2,7 @@
 
 A native desktop music app built on [Anomaly Rune](https://github.com/anomalyco/rune).
 Rune is the only frontend on this branch; the old egui app remains recoverable through Git.
+See the [release goals and test gates](docs/release-goals.md) for what is verified and what is still in progress.
 
 ```sh
 cargo run --locked                         # Open the native app

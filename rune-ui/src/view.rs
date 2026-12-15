@@ -574,6 +574,7 @@ fn content(s: &State, compact: bool, phone: bool, width: f32, height: f32, hover
                     |s| {
                         if s.premium && !s.liked.is_empty() {
                             s.local_audio.stop();
+                            s.source.cancel_playback();
                             s.transport.use_spotify();
                             s.send(Cmd::PlayUris {
                                 uris: s.liked.iter().map(|t| t.uri.clone()).collect(),
@@ -2150,7 +2151,7 @@ fn sources_view(s: &State, compact: bool, hover_reveal: bool) -> El {
             "Bring your own collection to Rune.",
         ))
         .child(connection);
-    if !source.status.is_empty() {
+    if !source.status.is_empty() && !source.is_buffering() {
         page = page.child(
             label(source.status.clone(), 13., 540., MUTED)
                 .wrap()
@@ -2170,6 +2171,18 @@ pub(crate) fn server_tracks(s: &State, tracks: &[crate::server::Track], hover_re
     let mut page = col().w_full().gap(6.);
     let info = s.transport_info();
     let audio = s.local_audio.snapshot();
+    if source.is_buffering() {
+        page = page.child(
+            row()
+                .w_full()
+                .gap(8.)
+                .center_y()
+                .child(label("Buffering from your server…", 12., 540., MUTED).grow(1.).wrap())
+                .child(button("source-cancel-play", "Cancel", false, |s| {
+                    s.source.cancel_playback();
+                })),
+        );
+    }
     let from_server = info.source == "local" && s.server_track_label.is_some();
     let audible = from_server
         && (info.playing || (info.can_seek && info.position_ms < info.duration_ms))
@@ -2229,7 +2242,8 @@ pub(crate) fn server_tracks(s: &State, tracks: &[crate::server::Track], hover_re
         } else {
             "Play"
         };
-        let enabled = (current && !audio.loading) || (!current && !source.busy);
+        let enabled = (current && !audio.loading)
+            || (!current && (!source.busy || source.is_buffering()));
         let downloading = source.connected && !source.busy;
         let target = track.clone();
         let download = track.clone();

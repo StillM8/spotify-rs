@@ -277,6 +277,7 @@ impl State {
     }
 
     pub fn apply_transport(&mut self, action: Action) -> bool {
+        let cancelled = action == Action::Stop && self.source.cancel_playback();
         let info = self.transport_info();
         if !match action {
             Action::Play | Action::Pause | Action::Toggle | Action::Stop => info.can_play,
@@ -284,7 +285,7 @@ impl State {
             Action::Seek(_) | Action::SeekRelative(_) => info.can_seek,
             Action::Shuffle | Action::Repeat => info.can_toggle_modes,
         } {
-            return false;
+            return cancelled;
         }
         match info.source {
             "local" => match action {
@@ -342,7 +343,7 @@ impl State {
             },
             "spotify" => self.apply_spotify_action(action, &info),
             _ if matches!(action, Action::Play | Action::Toggle) => self.play_first_local(),
-            _ => false,
+            _ => cancelled,
         }
     }
 
@@ -434,6 +435,7 @@ impl State {
             return true;
         }
         // Same local handoff as State::play_local, followed by a bounded fallback order.
+        self.source.cancel_playback();
         self.local_covers.request(first);
         if self.premium && self.playback.as_ref().is_some_and(|v| v.is_playing) {
             self.send(Cmd::Pause);

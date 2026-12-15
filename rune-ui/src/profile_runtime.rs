@@ -247,6 +247,7 @@ impl State {
         self.local_audio.stop();
         self.row_menu = None;
         self.server_track_label = None;
+        self.source.cancel_playback();
         self.source.current_track = None;
         self.backend = None;
         let mut parked = std::mem::take(&mut self.parked_sources);

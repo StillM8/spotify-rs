@@ -1,0 +1,43 @@
+# Rune release goals
+
+Rune stays free and shares one core across desktop and Android. Local and home-server playback must work without Spotify. A release check records what ran, the exact build or fixture revision, and whether it used synthetic data, a real server, an emulator, or a physical device. A green unit test never substitutes for a device run.
+
+## 1. Home-server playback that starts promptly and stops cleanly
+
+See the [design notes](progressive-audio-design.md) and [PCM and socket acceptance harness](../qa/streaming/README.md).
+
+- [x] Add cancellation for pending server playback during Stop, track replacement and profile changes. A loopback fixture verified TCP closure and no old playback when switching back to a profile. The cancel button passed a narrow Rune UI test. Disconnect and source handoff use the same cancellation path; physical-device retesting stays open.
+- [ ] Start decoded audio before the response finishes, with a bounded buffer. On a healthy throttled connection, hear or capture valid PCM past 90 seconds wall time. A paused or stalled decoder must not grow memory indefinitely or block the UI.
+- [ ] Verify seek/reconnect with distinct markers in an actual recording. Track raw, fresh transcode and warmed transcode separately. Check 206/Content-Range and the representation before partial reuse. Disable seek for paths that can't prove it; don't fake it by changing the slider.
+- [ ] Separately verify authorized downloads and cold-start offline playback. Test disabled downloads and server transcodes; call a file original only when its bytes match.
+- [x] Browse and download an original FLAC from isolated Navidrome 0.65.0 and gonic 0.23.0. Rune saved byte-for-byte copies only to the local library. This is not a progressive playback test.
+- [ ] Pass the progressive playback gate with a controlled fixture and pinned real Navidrome and gonic.
+
+## 2. Android playback that works with the screen off
+
+- [ ] Use the same APK that ships to verify app launch, sample import, play, Home/lock, background continuation, notification pause/resume/seek/stop, and output-route loss. Validate both successful operation and resource release after pause/stop.
+- [ ] Verify a real ARM64 phone separately from the x86_64 emulator. Record idle, steady and crossfade-heavy energy traces before making battery claims. Never request a battery exemption just to pass.
+- [x] Verify the delivered v0.1.5 ARM64 package digest, v2 signature and ELF alignment.
+- [ ] Verify installation and upgrade on a phone with the existing signer. No replacement production certificate or silently incompatible APK.
+
+## 3. Shuffle that plays the whole queue
+
+The [queue-order prototype and wiring plan](local-queue-integration.md) are not in the live playback path yet.
+
+- [x] Verify the standalone planner (seven tests), including A/B/A, deterministic restart and repeat-all boundaries.
+- [ ] Wire the planner into live playback so every eligible occurrence plays once per shuffle cycle. Duplicate paths (A/B/A) are different slots; testing by unique filename is insufficient.
+- [ ] Exercise manual next/previous, repeat off/one/all, failed files and automatic transitions. Repeat All rebuilds the cycle without immediately replaying its terminal occurrence when another is available.
+- [ ] Restore two queues independently after relaunch and restore the second A by occurrence. Keep provider queues separate. Match worker promotion and audible playback to the planned occurrence before declaring the integration ready.
+
+## 4. Official Spotify controls, independent of Rune's audio engine
+
+Current behavior: the personal Spotify Library shelf uses Spotify sign-in and sends playback to Spotify. There is no App Remote control yet.
+
+- [ ] Use a separate Spotify-only Android proof with the [official Android SDK](https://developer.spotify.com/personal/documentation/android/tutorials/getting-started). Register its own package, signing SHA-1 and redirect; request remote control only when the user elects to connect. Spotify retains audio, credentials and downloads.
+- [ ] Check missing Spotify, denial, online consent and observed playback state. Verify that Spotify keeps playing while the companion disconnects in the background; no second media service or wake lock.
+- [ ] With prior consent, test already-downloaded tracks in airplane mode on a physical device and test a non-downloaded negative. This verifies Spotify-controlled offline playback, not audio import or an index of Spotify downloads. See [Spotify's offline SDK notes](https://developer.spotify.com/blog/2019-11-27-offline-mobile-sdk).
+- [ ] Keep the public app on official handoff until written scope and access are resolved. A separate tab is not permission to offer a combined player. [Access tiers](https://developer.spotify.com/business/documentation/web-api/concepts/access-tiers) and [Developer Policy](https://developer.spotify.com/policy) govern different parts of approval.
+
+## Order
+
+Fix server cancellation first and build the evidence harness alongside it. Keep separate acceptance checks for progressive stream, Android playback and shuffle. Continue with true gapless and ReplayGain only after the earlier playback paths pass the corresponding gates.

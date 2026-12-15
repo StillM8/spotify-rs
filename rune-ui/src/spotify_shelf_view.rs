@@ -194,6 +194,9 @@ fn outbound(key: impl Into<String>, title: &str, href: &'static str) -> El {
 }
 
 fn open(s: &mut State, tx: &mut Tx, href: &str) {
+    if href.starts_with("https://open.spotify.com/") {
+        s.source.cancel_playback();
+    }
     if tx
         .open_url_then(href, |s: &mut State, result, _| {
             if result.is_err() {
