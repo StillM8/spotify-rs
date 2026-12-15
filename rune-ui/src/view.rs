@@ -3,6 +3,7 @@ use crate::bookmark_view;
 use crate::model::{PlaylistView, TrackView};
 use crate::motion;
 use crate::row_actions as actions;
+use crate::sleep_timer_view;
 use crate::state::{Page, State};
 use crate::transport::{Action as Playback, TransportInfo};
 use rune::{
@@ -1154,6 +1155,9 @@ fn overlays(
             if s.bookmark_available() {
                 h += bookmark_view::QUICK_HEIGHT;
             }
+            if s.island_open && s.sleep_timer_available() && w < 320. {
+                h += 50.;
+            }
             orbit_anchor = Some((w, (height - h - base).max(0.)));
             (w, h, orbit_island(s, info, w, h, solid))
         };
@@ -1177,6 +1181,14 @@ fn overlays(
     }
     if let Some((backdrop, panel)) = bookmark_view::overlay(
         s, info, width, height, inset, solid, orbit_anchor,
+    ) {
+        if let Some(backdrop) = backdrop {
+            root = root.child(backdrop);
+        }
+        root = root.child(panel);
+    }
+    if let Some((backdrop, panel)) = sleep_timer_view::overlay(
+        s, width, height, inset, solid, orbit_anchor,
     ) {
         if let Some(backdrop) = backdrop {
             root = root.child(backdrop);
@@ -1328,6 +1340,19 @@ fn orbit_island(s: &State, info: &TransportInfo, width: f32, height: f32, solid:
     } else {
         info.subtitle.clone()
     };
+    let timer_available = s.sleep_timer_available();
+    let timer_inline = timer_available && width >= 426.;
+    let subtitle = if timer_available && !timer_inline && !expanded {
+        match s.sleep_timer_view() {
+            crate::sleep_timer_runtime::TimerView::Countdown(secs) =>
+                format!("Sleep {:02}:{:02}", secs / 60, secs % 60),
+            crate::sleep_timer_runtime::TimerView::EndOfTrack => "Sleep at track end".into(),
+            crate::sleep_timer_runtime::TimerView::Finished => "Timer ended · Paused".into(),
+            crate::sleep_timer_runtime::TimerView::Off => subtitle,
+        }
+    } else {
+        subtitle
+    };
     let meta = col()
         .grow(1.)
         .min_w(0.)
@@ -1394,6 +1419,11 @@ fn orbit_island(s: &State, info: &TransportInfo, width: f32, height: f32, solid:
             |s| s.island_open = !s.island_open,
         )
     });
+    let transport = if timer_inline {
+        transport.child(sleep_timer_view::control(s))
+    } else {
+        transport
+    };
     let mut panel = col()
         .key("orbit-player")
         .size(width, height)
@@ -1428,7 +1458,7 @@ fn orbit_island(s: &State, info: &TransportInfo, width: f32, height: f32, solid:
             "all" => "Repeat all",
             _ => "Repeat off",
         };
-        let controls = row()
+        let mut controls = row()
             .w_full()
             .center_y()
             .gap(6.)
@@ -1475,6 +1505,9 @@ fn orbit_island(s: &State, info: &TransportInfo, width: f32, height: f32, solid:
                 false,
                 |s| s.shortcuts_open = !s.shortcuts_open,
             ));
+        if timer_available && !timer_inline && width >= 320. {
+            controls = controls.child(sleep_timer_view::control(s));
+        }
         let mut seek = slider(
             s,
             "orbit-seek",
@@ -1500,6 +1533,13 @@ fn orbit_island(s: &State, info: &TransportInfo, width: f32, height: f32, solid:
             .gap(8.)
             .child(timeline)
             .child(controls);
+        if timer_available && width < 320. {
+            details = details.child(
+                row().w_full().gap(7.).center_y()
+                    .child(label("Sleep timer", 11., 610., MUTED).grow(1.).min_w(0.))
+                    .child(sleep_timer_view::control(s)),
+            );
+        }
         if info.source == "spotify" {
             let vol = s.playback.as_ref().and_then(|p| p.volume).unwrap_or(70);
             details = details.child(

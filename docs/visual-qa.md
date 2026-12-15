@@ -12,6 +12,7 @@ Use synthetic music and isolated profile data. The Rune realtime inspector lets 
 | Local playlist, Shuffle and Queue | One-tap shuffle starts playback; the normal toggle preserves the current track. Keep Queue open while crossing its dock threshold at both zoom levels. Make sure underlying content keeps a usable width; in the sheet, Escape, Tab, scroll, and close must not operate controls behind it. |
 | Gapless / Crossfade / Volume normalization | Open Playback settings, switch modes, and reach the Crossfade slider by scroll and keyboard. Resize with a nondefault choice active. Check that focus remains visible, all controls fit horizontally, and existing settings do not change from resizing. |
 | Playback bookmarks | Save directly, resize while Saved moments or its editor is open, and use Rename and Remove with a long label and a long list. Focus must stay visible; Escape dismisses only the topmost UI state. A timeline notch must not catch a seek drag. |
+| Sleep timer | Open, arm, cancel and expire silently. Resize while the panel is open; the timer trigger and presets must stay reachable, the active countdown must stay readable, and Escape must close UI without canceling playback or the timer. |
 
 Cover normal and short desktop windows, 390×844 and 320×568 reference widths, and 100%/130% app zoom where the UI supports it. Test around the actual effective-width thresholds rather than assuming scaled window dimensions. Reuse the [native audio fixtures](../qa/streaming/README.md) when playback state drives the visual feedback. Keep the exact build, viewport, zoom, and input used with any before/after captures.
 
@@ -44,3 +45,9 @@ A reduced-height simulation checks whether controls remain reachable; it is not 
 Android system keyboard. Normal desktop window managers may enforce minimum dimensions unlike
 the X11 harness. We did not claim a handset test, full accessibility conformance, or a performance
 benchmark from this sweep.
+
+The sleep-timer panel passed on one running native window as it resized through 1140×760,
+740×550, 390×844 and 320×568 at 100% and 130% zoom. Enter opens the focused control; Escape
+and a click outside dismiss the panel and restore focus. At 320×568 and 130%, the full
+heading and timer options fit, and Queue and Bookmarks still open after dismissal. This is
+desktop resize evidence, not an Android device test.

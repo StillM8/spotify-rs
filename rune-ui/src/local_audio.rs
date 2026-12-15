@@ -46,12 +46,129 @@ pub struct AudioSnapshot {
     pub playing: bool,
     pub loading: bool,
     pub seekable: bool,
+    pub(crate) sleep_timer_eligible: bool,
+    pub(crate) sleep_timer: SleepTimerState,
     pub(crate) bookmark_key: Option<TrackKey>,
     pub(crate) sequence: u64,
     pub(crate) occurrence: Option<Selection>,
     pub(crate) crossfading: bool,
     ended: bool,
     pub error: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SleepTimerMode {
+    Minutes(u8),
+    EndOfTrack,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum SleepTimerState {
+    #[default]
+    Off,
+    Countdown {
+        remaining_secs: u32,
+    },
+    EndOfTrack,
+    Finished,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+enum SleepTimer {
+    #[default]
+    Off,
+    Deadline(SleepDeadline),
+    EndOfTrack((u64, u64)),
+    Finished,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct SleepDeadline {
+    fallback: Instant,
+    #[cfg(target_os = "android")]
+    since_boot: Option<Duration>,
+}
+
+impl SleepDeadline {
+    fn new(now: Instant, length: Duration) -> Self {
+        Self {
+            fallback: now + length,
+            #[cfg(target_os = "android")]
+            since_boot: android_boot_elapsed().and_then(|clock| clock.checked_add(length)),
+        }
+    }
+
+    fn left(self, now: Instant) -> Duration {
+        #[cfg(target_os = "android")]
+        if let Some(deadline) = self.since_boot
+            && let Some(clock) = android_boot_elapsed()
+        {
+            return deadline.saturating_sub(clock);
+        }
+        self.fallback.saturating_duration_since(now)
+    }
+}
+
+#[cfg(target_os = "android")]
+fn android_boot_elapsed() -> Option<Duration> {
+    let mut time = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // CLOCK_BOOTTIME includes suspend but does not create a timer or wake the
+    // device; the kernel writes a timespec to this valid local address.
+    if unsafe { libc::clock_gettime(libc::CLOCK_BOOTTIME, &mut time) } != 0 {
+        return None;
+    }
+    let seconds = u64::try_from(time.tv_sec).ok()?;
+    let nanos = u32::try_from(time.tv_nsec).ok()?;
+    (nanos < 1_000_000_000).then(|| Duration::new(seconds, nanos))
+}
+
+impl SleepTimer {
+    fn expires(self, now: Instant) -> bool {
+        matches!(self, Self::Deadline(deadline) if deadline.left(now).is_zero())
+    }
+
+    fn pins(self, key: (u64, u64)) -> bool {
+        matches!(self, Self::EndOfTrack(track) if track == key)
+    }
+
+    fn wait(self, now: Instant, visible: bool) -> Option<Duration> {
+        let Self::Deadline(deadline) = self else {
+            return None;
+        };
+        let left = deadline.left(now);
+        if visible {
+            // Wake only when the whole-second label changes (or it expires).
+            Some(Duration::from_nanos(u64::from(left.subsec_nanos())).max(
+                if left.subsec_nanos() == 0 {
+                    left.min(Duration::from_secs(1))
+                } else {
+                    Duration::ZERO
+                },
+            ))
+        } else {
+            Some(left)
+        }
+    }
+
+    fn state(self, now: Instant) -> SleepTimerState {
+        match self {
+            Self::Off => SleepTimerState::Off,
+            Self::Finished => SleepTimerState::Finished,
+            Self::EndOfTrack(_) => SleepTimerState::EndOfTrack,
+            Self::Deadline(deadline) => {
+                let left = deadline.left(now);
+                SleepTimerState::Countdown {
+                    remaining_secs: left
+                        .as_secs()
+                        .saturating_add(u64::from(left.subsec_nanos() != 0))
+                        .min(u64::from(u32::MAX)) as u32,
+                }
+            }
+        }
+    }
 }
 
 #[derive(Default)]
@@ -130,6 +247,12 @@ pub(crate) enum Command {
     QueueSettings(u64, bool, QueueModes),
     MoveQueue(u64, Direction),
     Gapless(bool),
+    StartSleepTimer((u64, u64), SleepTimerMode),
+    CancelSleepTimer,
+    #[cfg(test)]
+    TestSleepDeadline(Duration),
+    #[cfg(target_os = "android")]
+    RefreshSleepTimer,
     Stamped(u64, Box<Command>),
     StopGeneration(u64),
     Plan(NextPlan),
@@ -336,7 +459,27 @@ impl LocalAudio {
             self.sent_queue_modes = None;
             self.snapshot.occurrence = None;
             self.snapshot.bookmark_key = None;
+            self.snapshot.sleep_timer = SleepTimerState::Off;
+            self.snapshot.sleep_timer_eligible = false;
             self.send(Command::StopGeneration(self.file_revision));
+        }
+    }
+
+    pub(crate) fn start_sleep_timer(&mut self, mode: SleepTimerMode) -> bool {
+        if !self.snapshot.sleep_timer_eligible || self.snapshot.loading || self.worker.is_none() {
+            return false;
+        }
+        if matches!(mode, SleepTimerMode::Minutes(minutes) if !matches!(minutes, 15 | 30 | 45 | 60))
+        {
+            return false;
+        }
+        self.send(Command::StartSleepTimer(self.track_key(), mode));
+        true
+    }
+
+    pub(crate) fn cancel_sleep_timer(&mut self) {
+        if self.worker.is_some() {
+            self.send(Command::CancelSleepTimer);
         }
     }
 
@@ -453,6 +596,7 @@ impl LocalAudio {
                 | Command::QueueSettings(..)
                 | Command::MoveQueue(..)
                 | Command::Gapless(..)
+                | Command::StartSleepTimer(_, SleepTimerMode::EndOfTrack)
                 | Command::StopGeneration(..)
                 | Command::Seek(..)
                 | Command::SeekRelative(..)
@@ -523,6 +667,8 @@ impl LocalAudio {
         self.snapshot.playing = false;
         self.snapshot.seekable = false;
         self.snapshot.bookmark_key = None;
+        self.snapshot.sleep_timer = SleepTimerState::Off;
+        self.snapshot.sleep_timer_eligible = false;
         self.snapshot.ended = false;
         self.snapshot.error = Some(error);
     }
@@ -706,6 +852,9 @@ struct Engine {
     revision: u64,
     snap: AudioSnapshot,
     origin: FileOrigin,
+    sleep_timer: SleepTimer,
+    #[cfg(target_os = "android")]
+    sleep_end_drain: Option<Instant>,
     replay_gain: ReplayControl,
     active: Option<Deck>,
     blend: Option<Blend>,
@@ -882,6 +1031,7 @@ impl Engine {
         self.snap.position = deck.position();
         self.snap.playing = playing;
         self.snap.seekable = true;
+        self.snap.sleep_timer_eligible = self.origin == FileOrigin::OnDevice;
         #[cfg(target_os = "android")]
         {
             // A paused scrub belongs to the previous occurrence, even when
@@ -946,6 +1096,7 @@ impl Engine {
         };
         self.revision = revision;
         self.origin = origin;
+        self.sleep_timer = SleepTimer::Off;
         self.snap = initial_snapshot(first);
         let mut last_error = None;
         for path in candidates {
@@ -1316,6 +1467,12 @@ impl Engine {
         if self.revision != revision {
             return;
         }
+        if matches!(
+            self.sleep_timer,
+            SleepTimer::EndOfTrack(_) | SleepTimer::Finished
+        ) {
+            self.cancel_sleep_timer();
+        }
         let Some(queue) = self.queue.as_ref() else {
             return;
         };
@@ -1569,6 +1726,7 @@ impl Engine {
         self.active = None;
         self.snap.playing = false;
         self.snap.seekable = false;
+        self.snap.sleep_timer_eligible = false;
         self.snap.bookmark_key = None;
         self.snap.ended = true;
         self.snap.crossfading = false;
@@ -1625,6 +1783,9 @@ impl Engine {
         }
         if play == self.snap.playing {
             return;
+        }
+        if play && matches!(self.sleep_timer, SleepTimer::Finished) {
+            self.sleep_timer = SleepTimer::Off;
         }
         self.snap.ended = false;
         self.snap.error = None;
@@ -1789,8 +1950,67 @@ impl Engine {
         Ok(())
     }
 
+    fn start_sleep_timer(&mut self, key: (u64, u64), mode: SleepTimerMode, now: Instant) {
+        if self.origin != FileOrigin::OnDevice
+            || self.revision != self.requested_revision.load(Ordering::Acquire)
+            || self.revision != key.0
+            || (matches!(mode, SleepTimerMode::EndOfTrack) && self.key() != key)
+            || self.active.is_none()
+            || !self.snap.sleep_timer_eligible
+        {
+            return;
+        }
+        if matches!(self.sleep_timer, SleepTimer::EndOfTrack(_)) {
+            self.cancel_sleep_timer();
+        }
+        match mode {
+            SleepTimerMode::Minutes(minutes) if matches!(minutes, 15 | 30 | 45 | 60) => {
+                self.sleep_timer = SleepTimer::Deadline(SleepDeadline::new(
+                    now,
+                    Duration::from_secs(u64::from(minutes) * 60),
+                ));
+            }
+            SleepTimerMode::EndOfTrack => {
+                self.discard_gapless();
+                self.cancel_blend(true);
+                self.sleep_timer = SleepTimer::EndOfTrack(key);
+            }
+            _ => {}
+        }
+    }
+
+    fn cancel_sleep_timer(&mut self) {
+        let old = std::mem::take(&mut self.sleep_timer);
+        #[cfg(target_os = "android")]
+        {
+            self.sleep_end_drain = None;
+        }
+        if matches!(old, SleepTimer::EndOfTrack(_)) && self.queue.is_some() {
+            self.apply_queue_plan();
+        }
+    }
+
+    fn finish_sleep_timer(&mut self, eq: &EqControl) {
+        // Same quiet pause path as the regular transport; no new audio
+        // session, wake lock, seek, next track, or automatic resume.
+        self.sleep_timer = SleepTimer::Off;
+        self.set_playing(false, eq);
+        if self.active.is_some() {
+            self.sleep_timer = SleepTimer::Finished;
+        }
+        #[cfg(target_os = "android")]
+        {
+            self.sleep_end_drain = None;
+        }
+    }
+
     fn stop(&mut self) {
         self.opening = None;
+        self.sleep_timer = SleepTimer::Off;
+        #[cfg(target_os = "android")]
+        {
+            self.sleep_end_drain = None;
+        }
         self.retire_active_pcm();
         self.discard_gapless();
         #[cfg(target_os = "android")]
@@ -1811,14 +2031,17 @@ impl Engine {
         self.snap.position = Duration::ZERO;
         self.snap.playing = false;
         self.snap.seekable = false;
+        self.snap.sleep_timer_eligible = false;
         self.snap.ended = false;
         self.snap.error = None;
     }
 
     fn render_tick(&mut self, eq: &EqControl) {
         self.reconcile_gapless(false);
-        self.stage_gapless();
-        self.reconcile_gapless(false);
+        if !self.sleep_timer.pins(self.key()) {
+            self.stage_gapless();
+            self.reconcile_gapless(false);
+        }
         if !self.snap.playing {
             return;
         }
@@ -1826,6 +2049,33 @@ impl Engine {
         let elapsed = current.position();
         let ended = current.sink.empty();
         self.snap.position = self.snap.duration.map_or(elapsed, |end| elapsed.min(end));
+
+        if self.sleep_timer.pins(self.key()) {
+            if ended {
+                #[cfg(target_os = "android")]
+                {
+                    // The source reached EOF in the mixer before the final
+                    // Android device buffer played. Keep it running briefly;
+                    // the handoff is pinned, so only the tail can play.
+                    let until = *self
+                        .sleep_end_drain
+                        .get_or_insert_with(|| Instant::now() + Duration::from_millis(100));
+                    if Instant::now() < until {
+                        return;
+                    }
+                }
+                self.finish_sleep_timer(eq);
+                self.snap.position = self.snap.duration.unwrap_or(elapsed);
+                self.snap.sleep_timer_eligible = false;
+                self.snap.ended = false;
+            } else {
+                #[cfg(target_os = "android")]
+                {
+                    self.sleep_end_drain = None;
+                }
+            }
+            return;
+        }
 
         if let Some(blend) = &self.blend {
             if blend.next.sink.empty() {
@@ -1950,8 +2200,8 @@ fn audio_worker(
     };
     let mut last_sent = None;
     loop {
-        let command = if e.opening.is_some() {
-            commands.recv_timeout(Duration::from_millis(12))
+        let wait = if e.opening.is_some() {
+            Some(Duration::from_millis(12))
         } else if e.snap.playing {
             #[cfg(not(target_os = "android"))]
             let interval = if e.fade_for != Duration::ZERO || e.gapless_job.is_some() {
@@ -1976,10 +2226,25 @@ fn audio_worker(
                     crate::android_playback::visible(),
                 )
             };
-            commands.recv_timeout(Duration::from_millis(interval))
+            Some(Duration::from_millis(interval))
         } else {
-            commands.recv().map_err(|_| RecvTimeoutError::Disconnected)
+            None
         };
+        #[cfg(target_os = "android")]
+        let visible = crate::android_playback::visible();
+        #[cfg(not(target_os = "android"))]
+        let visible = true;
+        let wait = match (wait, e.sleep_timer.wait(Instant::now(), visible)) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
+        let command = wait.map_or_else(
+            || commands.recv().map_err(|_| RecvTimeoutError::Disconnected),
+            |duration| commands.recv_timeout(duration),
+        );
+        if e.sleep_timer.expires(Instant::now()) {
+            e.finish_sleep_timer(&eq);
+        }
         let (command, invalidate) = match command {
             Ok(Command::Stamped(epoch, command)) => {
                 e.plan_epoch = e.plan_epoch.max(epoch);
@@ -2083,6 +2348,16 @@ fn audio_worker(
             Ok(Command::QueueSettings(id, shuffle, modes)) => e.queue_settings(id, shuffle, modes),
             Ok(Command::MoveQueue(id, direction)) => e.queue_move(id, direction, &eq),
             Ok(Command::Gapless(enabled)) => e.set_gapless(enabled),
+            Ok(Command::StartSleepTimer(key, mode)) => {
+                e.start_sleep_timer(key, mode, Instant::now())
+            }
+            Ok(Command::CancelSleepTimer) => e.cancel_sleep_timer(),
+            #[cfg(test)]
+            Ok(Command::TestSleepDeadline(after)) => {
+                e.sleep_timer = SleepTimer::Deadline(SleepDeadline::new(Instant::now(), after));
+            }
+            #[cfg(target_os = "android")]
+            Ok(Command::RefreshSleepTimer) => {}
             Ok(Command::StopGeneration(id)) => {
                 e.stop();
                 e.revision = id;
@@ -2131,6 +2406,7 @@ fn audio_worker(
             e.snap.error = Some("Android audio output was disconnected.".into());
         }
         e.keep_pcm_off_callback();
+        e.snap.sleep_timer = e.sleep_timer.state(Instant::now());
         let update = (e.revision, e.snap.clone(), e.queue_ack.clone());
         if last_sent
             .as_ref()
@@ -2166,7 +2442,10 @@ fn audio_worker(
                 if transition || explicit_seek || crate::android_playback::visible() {
                     *updates.lock().unwrap() = Some(update.clone());
                 }
-                if (transition || explicit_seek)
+                let sleep_changed = last_sent
+                    .as_ref()
+                    .is_none_or(|(_, prev, _)| prev.sleep_timer != e.snap.sleep_timer);
+                if (transition || explicit_seek || sleep_changed)
                     && crate::android_playback::visible()
                     && let Some(wake) = &wake
                 {
@@ -2195,6 +2474,120 @@ fn audio_worker(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(not(target_os = "android"))]
+    #[test]
+    fn sleep_deadline_uses_elapsed_time_and_no_hidden_display_wake() {
+        let base = Instant::now();
+        let timer = SleepTimer::Deadline(SleepDeadline::new(base, Duration::from_secs(90)));
+        let now = base + Duration::from_millis(81_250);
+        assert_eq!(
+            timer.state(now),
+            SleepTimerState::Countdown { remaining_secs: 9 }
+        );
+        assert_eq!(timer.wait(now, true), Some(Duration::from_millis(750)));
+        assert_eq!(timer.wait(now, false), Some(Duration::from_millis(8750)));
+        assert!(!timer.expires(now));
+        assert!(timer.expires(base + Duration::from_secs(90)));
+        assert!(SleepTimer::EndOfTrack((5, 2)).pins((5, 2)));
+        assert!(!SleepTimer::EndOfTrack((5, 2)).pins((5, 3)));
+        assert!(SleepTimer::EndOfTrack((5, 2)).wait(now, false).is_none());
+        // A deadline firing with no active device must not repeatedly wake.
+        let mut empty = Engine {
+            sleep_timer: timer,
+            ..Engine::default()
+        };
+        empty.finish_sleep_timer(&EqControl::default());
+        assert!(empty.sleep_timer.wait(now, false).is_none());
+    }
+
+    #[test]
+    #[ignore = "requires generated FLAC fixtures and a paced silent ALSA device"]
+    fn sleep_timer_device_does_not_advance_and_cancels_without_pausing() {
+        let a = PathBuf::from(std::env::var_os("RUNE_CROSSFADE_FIRST").unwrap());
+        let b = PathBuf::from(std::env::var_os("RUNE_CROSSFADE_SECOND").unwrap());
+        for (gapless, crossfade_seconds) in [(true, 0), (false, 1)] {
+            let mut player = LocalAudio::default();
+            player.set_gapless(gapless);
+            let queue = QueueSession::new(vec![a.clone(), b.clone()], Some(0), false, 13).unwrap();
+            player.open_queue_with_modes(
+                queue,
+                false,
+                QueueModes {
+                    repeat: QueueRepeat::All,
+                    autoplay: true,
+                    crossfade_seconds,
+                },
+            );
+            spin(&mut player, |snap| {
+                snap.playing && snap.sleep_timer_eligible
+            });
+            assert!(player.start_sleep_timer(SleepTimerMode::Minutes(15)));
+            spin(&mut player, |s| {
+                matches!(s.sleep_timer, SleepTimerState::Countdown { .. })
+            });
+            player.cancel_sleep_timer();
+            spin(&mut player, |s| s.sleep_timer == SleepTimerState::Off);
+            assert!(player.snapshot().playing);
+            assert!(player.start_sleep_timer(SleepTimerMode::EndOfTrack));
+            spin(&mut player, |s| s.sleep_timer == SleepTimerState::Finished);
+            assert!(!player.snapshot().playing);
+            assert!(!player.snapshot().crossfading);
+            assert_eq!(player.snapshot().occurrence.unwrap().slot, 0);
+            assert_eq!(
+                player.snapshot().position,
+                player.snapshot().duration.unwrap()
+            );
+            assert!(!player.take_ended());
+            player.stop();
+            spin(&mut player, |s| {
+                s.sleep_timer == SleepTimerState::Off && !s.sleep_timer_eligible
+            });
+        }
+        let mut player = LocalAudio::default();
+        let queue = QueueSession::new(vec![a.clone(), b], Some(0), false, 13).unwrap();
+        player.open_queue(queue, false);
+        spin(&mut player, |snap| {
+            snap.playing && snap.sleep_timer_eligible
+        });
+        player.send(Command::TestSleepDeadline(Duration::from_millis(60)));
+        spin(&mut player, |s| s.sleep_timer == SleepTimerState::Finished);
+        assert!(!player.snapshot().playing && player.snapshot().seekable);
+        assert_eq!(player.snapshot().occurrence.unwrap().slot, 0);
+        assert!(player.snapshot().position < player.snapshot().duration.unwrap());
+        player.open_server_buffer(a);
+        spin(&mut player, |s| s.playing && !s.sleep_timer_eligible);
+        assert!(!player.start_sleep_timer(SleepTimerMode::Minutes(15)));
+        assert_eq!(player.snapshot().sleep_timer, SleepTimerState::Off);
+    }
+
+    #[test]
+    #[ignore = "requires generated FLAC fixtures and a paced silent ALSA device"]
+    fn sleep_timer_end_cancel_and_manual_next_restore_local_order() {
+        let a = PathBuf::from(std::env::var_os("RUNE_CROSSFADE_FIRST").unwrap());
+        let b = PathBuf::from(std::env::var_os("RUNE_CROSSFADE_SECOND").unwrap());
+        for manual in [false, true] {
+            let mut player = LocalAudio::default();
+            player.set_gapless(true);
+            let queue = QueueSession::new(vec![a.clone(), b.clone()], Some(0), false, 29).unwrap();
+            player.open_queue(queue, false);
+            spin(&mut player, |s| s.playing && s.sleep_timer_eligible);
+            assert!(player.start_sleep_timer(SleepTimerMode::EndOfTrack));
+            spin(&mut player, |s| {
+                s.sleep_timer == SleepTimerState::EndOfTrack
+            });
+            if manual {
+                assert!(player.queue_next());
+            } else {
+                player.cancel_sleep_timer();
+            }
+            spin(&mut player, |s| {
+                s.occurrence.is_some_and(|slot| slot.slot == 1)
+            });
+            assert!(player.snapshot().playing);
+            assert_eq!(player.snapshot().sleep_timer, SleepTimerState::Off);
+        }
+    }
 
     #[test]
     fn android_polls_less_offscreen_until_a_transition_nears() {

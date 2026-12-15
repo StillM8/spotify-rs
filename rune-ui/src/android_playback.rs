@@ -146,5 +146,11 @@ pub extern "system" fn Java_com_stillm8_runemusic_preview_RuneMusicApplication_s
     _instance: JObject<'_>,
     visible: jboolean,
 ) {
-    VISIBLE.store(visible == jni::sys::JNI_TRUE, Ordering::Relaxed);
+    let visible = visible == jni::sys::JNI_TRUE;
+    let was_visible = VISIBLE.swap(visible, Ordering::Relaxed);
+    // A suspended app does not schedule alarms or hold a new wake lock.
+    // Verify the elapsed deadline when the existing window returns.
+    if visible && !was_visible && let Some((_, worker)) = OWNER.lock().unwrap().as_ref() {
+        let _ = worker.send(Command::RefreshSleepTimer);
+    }
 }

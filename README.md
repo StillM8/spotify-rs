@@ -59,6 +59,7 @@ FLAC pairs, **Crossfade** for an adjustable blend, or **Standard** for ordinary 
 **Volume normalization** in the same Playback tab can use existing ReplayGain tags on local FLACs.
 **Bookmark here** saves a timestamp in a seekable local MP3 or FLAC. **Saved moments** opens,
 renames, or removes bookmarks for the current track and profile. A jump does not resume a paused track.
+The player’s **Sleep timer** can pause local playback after a preset time or at the end of the current track.
 Buffered server tracks can be played, paused and seeked, but do not have a server queue.
 
 Use **Ctrl** on Windows/Linux and **Command** on macOS:

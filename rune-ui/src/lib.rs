@@ -49,6 +49,8 @@ mod search_view;
 mod server;
 mod server_session;
 mod settings_view;
+mod sleep_timer_runtime;
+mod sleep_timer_view;
 mod spotify_link;
 mod spotify_shelf;
 mod spotify_shelf_view;
@@ -108,6 +110,7 @@ pub fn start() {
             }
             changed |= s.poll_transport();
             changed |= s.poll_bookmarks();
+            changed |= s.poll_sleep_timer_ui();
             if let Some(delay) = s.bookmark_poll_after() {
                 tx.wake_after(delay);
             }
@@ -343,6 +346,9 @@ fn initial_state() -> State {
 
 fn window_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
     if event.key == Key::Escape {
+        if sleep_timer_view::dismiss(s, tx) {
+            return true;
+        }
         if bookmark_view::dismiss(s, tx) {
             return true;
         }

@@ -209,3 +209,24 @@ the real native UI retained the row on Cancel, deleted it on Confirm, restored f
 and accepted a drag through a timeline notch at both widths. The Rust suite passed 159 tests
 (21 optional tests ignored); the previous ReplayGain + Gapless PCM regression also passed.
 Android worker branches type-checked with stubs, not on a real Android build or device.
+
+## Native local sleep timer
+
+Use a native Linux build with the Rune inspector, Python 3, FFmpeg and ALSA:
+
+```sh
+for case in countdown end control; do
+  python3 qa/streaming/sleep-timer-acceptance.py --app target/debug/spotify-rune --case "$case" || break
+done
+python3 qa/streaming/sleep-timer-acceptance.py --app target/debug/spotify-rune --case visual --zoom 130 --keyboard Enter --after-queue
+```
+
+The countdown case observes a live tick and confirms Cancel leaves playing or paused transport
+unchanged. The End case verifies the current FLAC finishes without playing its successor,
+even with Gapless and Repeat All enabled; the untimed control verifies that the same queue
+normally continues. A short worker test covers timed expiry without waiting out a native preset.
+The visual case resizes one live window and exercises keyboard focus and dismissal.
+
+Native executable SHA-256: `2f17c9fd3f1f8e04603d46fbc59308ec62f85505cff7b696c91813c0c146bc61`.
+162 Rust tests passed (23 optional tests ignored). No APK, physical Android screen-off, or
+battery tests were run.

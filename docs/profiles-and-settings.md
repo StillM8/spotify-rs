@@ -89,6 +89,20 @@ to access its markers again. Another copy with the same visible title, or a chan
 the old path, does not automatically inherit them. No changes are made to your audio file.
 The first pass does not sync between devices or bookmark Spotify or home-server streams.
 
+## Pause playback with the sleep timer
+
+For on-device MP3 and FLAC, open the moon control in Orbit (expand the player if you’re on a
+narrow screen). Choose 15, 30, 45 or 60 minutes, or **End of this track**. The countdown pauses
+playback without sounding an alarm. **End of this track** finishes the current item without
+letting Repeat, Gapless or Crossfade start the next one. Manually skipping cancels the
+end-of-track choice. For a timed countdown, ordinary queue advancement does not reset it.
+
+Open the same control to check or cancel a timer; cancelling doesn’t change playback. Stop,
+opening another file or collection, leaving the on-device source, switching profiles, and
+quitting the app clear the timer. Timers are not saved across launches or applied to server or
+Spotify playback. The shared audio worker owns the deadline; there is no extra alarm or wake
+lock. Android uses a suspend-aware clock, but screen-off behavior still needs a device test.
+
 ## Let someone view your profile
 
 In **Profile**, type a public alias, opt into sharing top tracks or artists if you want, and

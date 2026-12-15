@@ -5253,6 +5253,7 @@ dependencies = [
  "cpal",
  "dirs",
  "jni 0.21.1",
+ "libc",
  "librespot",
  "ndk-context",
  "openssl",

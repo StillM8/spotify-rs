@@ -64,7 +64,17 @@ private to the profile and exact file, and do not start paused playback when jum
 - [x] Verified separate same-title files, profile isolation for the same file, file replacement rejection, and the 390×844 native layout. Keyboard dismissal and removal confirmation were exercised separately.
 - [ ] Verify the same behavior on a signed Android build and real phone.
 
-## 7. Official Spotify controls, independent of Sillypee's audio engine
+## 7. Local sleep timer
+
+Give on-device playback a 15/30/45/60 minute countdown and an option to stop at the end of the
+current track. The worker quietly pauses and preserves transport state. Stop and source/profile
+changes clear the timer. Do not claim an operating-system alarm or remote control.
+
+- [x] Native Linux PCM verified that End of Track blocks the queued successor even with Gapless and Repeat All; native Cancel and short worker countdown expiry passed.
+- [x] Inspected timer choices, countdown, Cancel, focus, hover and live resizing at 100% and 130% on native Linux.
+- [ ] Verify Android screen-off behavior and normal release of audio-session resources on an actual device.
+
+## 8. Official Spotify controls, independent of Sillypee's audio engine
 
 Current behavior: the personal Spotify Library shelf uses Spotify sign-in and sends playback to Spotify. There is no App Remote control yet.
 
