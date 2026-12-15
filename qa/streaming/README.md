@@ -230,3 +230,32 @@ The visual case resizes one live window and exercises keyboard focus and dismiss
 Native executable SHA-256: `2f17c9fd3f1f8e04603d46fbc59308ec62f85505cff7b696c91813c0c146bc61`.
 162 Rust tests passed (23 optional tests ignored). No APK, physical Android screen-off, or
 battery tests were run.
+
+## Native local playback speed
+
+With the native Linux inspector, Python 3, FFmpeg, and ALSA, generate and play isolated fixtures:
+
+```sh
+python3 qa/streaming/playback-rate-acceptance.py --app target/debug/spotify-rune --case rate
+python3 qa/streaming/playback-rate-acceptance.py --app target/debug/spotify-rune --case rate --codec mp3
+python3 qa/streaming/playback-rate-acceptance.py --app target/debug/spotify-rune --case seek
+python3 qa/streaming/playback-rate-acceptance.py --app target/debug/spotify-rune --case visual --zoom 130
+```
+
+The rate case independently measures the spacing of known cues and the pitch of steady tones
+in decoded PCM, not the speed badge or system clock. Selecting 1.5× on a paused recording
+must produce no cue audio until explicit Play. After the accelerated track, the next occurrence
+must emit at 1× without a crossfaded or gapless handoff at the nondefault rate. The seek case uses
+file time even when output time runs faster. The `baseline` case checks the measurement fixture
+itself without using the feature. The visual case resizes one live native window and tests focus
+and pointer access; it is not evidence of real Android hardware or battery use.
+
+Final native Linux executable SHA-256:
+`b2a4960587b95ef94b411ef53fd93e9e921f959fc0a7b571419e2d4a73aeae56`.
+Both the FLAC and variable-rate MP3 fixtures produced 6.60 s between markers at 1× and 4.40 s at 1.5×. Steady tones
+measured approximately 440, 1320 and 1760 Hz at both rates. Position remained in file time
+after a native paused seek, and explicit Play emitted the expected marker. An isolated live
+change preserved the current cue and did not restart the recording. At 1.5×, an armed
+End of Track slept at the true end without emitting the next item. 170 Rust tests passed;
+24 optional tests were ignored in the standard suite. Android worker branches were checked
+with host stubs and media-session argument order verified in source; no APK or phone test.

@@ -103,6 +103,22 @@ quitting the app clear the timer. Timers are not saved across launches or applie
 Spotify playback. The shared audio worker owns the deadline; there is no extra alarm or wake
 lock. Android uses a suspend-aware clock, but screen-off behavior still needs a device test.
 
+## Change the speed of a local track
+
+Open the **1×** control in Orbit (expand the player if the screen is narrow). Choose 0.75×,
+1×, 1.25×, 1.5×, 1.75×, or 2×. The first release supports on-device mono and stereo MP3/FLAC
+(8–96 kHz) with a known duration and a valid local file identity. The audio is time-stretched
+rather than sped up by changing pitch. Selecting a speed leaves a paused
+track paused. The timeline, seeks, and bookmarks still refer to the original time in the file;
+the sleep timer’s minute choices still use real elapsed time.
+
+The speed applies only to the current item. The next item opens at 1×, and a new session or
+profile never inherits a previous speed. While a different speed is active, transitions use
+Standard instead of Gapless or Crossfade; this does not modify your saved preferences.
+At 1× the speed processor is bypassed. You can switch back to 1× without changing the saved
+transition setting. A nondefault speed processes the audio and is not bit-perfect output.
+Spotify and server playback are not affected.
+
 ## Let someone view your profile
 
 In **Profile**, type a public alias, opt into sharing top tracks or artists if you want, and

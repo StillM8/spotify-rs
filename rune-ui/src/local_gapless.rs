@@ -60,7 +60,7 @@ impl Segment {
         self.bookmark_key.as_ref()
     }
 
-    fn played_gain(&self) -> Option<f32> {
+    pub(super) fn played_gain(&self) -> Option<f32> {
         // Valid metadata gains are strictly positive; zero means the first
         // sample has not yet latched the mode for this occurrence.
         let bits = self.played_gain.load(Ordering::Acquire);
@@ -70,11 +70,15 @@ impl Segment {
     /// Seek within already decoded audio without copying the PCM or sharing
     /// the old handoff's cursor, successor, or cancellation decision.
     pub fn restart(&self) -> Arc<Self> {
+        self.restart_with_gain(self.played_gain())
+    }
+
+    pub(super) fn restart_with_gain(&self, gain: Option<f32>) -> Arc<Self> {
         Arc::new(Self {
             samples: Arc::clone(&self.samples),
             replay_factors: self.replay_factors,
             bookmark_key: self.bookmark_key.clone(),
-            played_gain: AtomicU32::new(self.played_gain.load(Ordering::Acquire)),
+            played_gain: AtomicU32::new(gain.map_or(0, f32::to_bits)),
             len: self.len,
             rate: self.rate,
             channels: self.channels,

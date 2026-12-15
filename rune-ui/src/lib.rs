@@ -25,6 +25,7 @@ mod motion;
 mod navigation;
 mod open_music;
 mod playback_bookmarks;
+mod playback_rate_view;
 mod playlist_share;
 mod preferences;
 mod profile_card;
@@ -111,6 +112,7 @@ pub fn start() {
             changed |= s.poll_transport();
             changed |= s.poll_bookmarks();
             changed |= s.poll_sleep_timer_ui();
+            changed |= playback_rate_view::poll(s);
             if let Some(delay) = s.bookmark_poll_after() {
                 tx.wake_after(delay);
             }
@@ -346,6 +348,9 @@ fn initial_state() -> State {
 
 fn window_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
     if event.key == Key::Escape {
+        if playback_rate_view::dismiss(s, tx) {
+            return true;
+        }
         if sleep_timer_view::dismiss(s, tx) {
             return true;
         }

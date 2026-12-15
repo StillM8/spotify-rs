@@ -13,6 +13,7 @@ Use synthetic music and isolated profile data. The Rune realtime inspector lets 
 | Gapless / Crossfade / Volume normalization | Open Playback settings, switch modes, and reach the Crossfade slider by scroll and keyboard. Resize with a nondefault choice active. Check that focus remains visible, all controls fit horizontally, and existing settings do not change from resizing. |
 | Playback bookmarks | Save directly, resize while Saved moments or its editor is open, and use Rename and Remove with a long label and a long list. Focus must stay visible; Escape dismisses only the topmost UI state. A timeline notch must not catch a seek drag. |
 | Sleep timer | Open, arm, cancel and expire silently. Resize while the panel is open; the timer trigger and presets must stay reachable, the active countdown must stay readable, and Escape must close UI without canceling playback or the timer. |
+| Playback speed | Keep the selector open going from desktop to the narrow layout. Check all rates, the selected rate, the lower edge of keyboard focus and dismissal restoring the rate button. Select a rate while paused; it must not appear to resume. On the next track the control returns to 1×. |
 
 Cover normal and short desktop windows, 390×844 and 320×568 reference widths, and 100%/130% app zoom where the UI supports it. Test around the actual effective-width thresholds rather than assuming scaled window dimensions. Reuse the [native audio fixtures](../qa/streaming/README.md) when playback state drives the visual feedback. Keep the exact build, viewport, zoom, and input used with any before/after captures.
 
@@ -51,3 +52,8 @@ The sleep-timer panel passed on one running native window as it resized through 
 and a click outside dismiss the panel and restore focus. At 320×568 and 130%, the full
 heading and timer options fit, and Queue and Bookmarks still open after dismissal. This is
 desktop resize evidence, not an Android device test.
+
+The playback-speed selector retained its focused preset through a live desktop-to-phone resize
+at 100% and 130% zoom; the final 320×568 capture shows an unclipped focus ring and all six options.
+Enter, Escape and outside tap were exercised. Queue, Bookmarks and the Sleep timer opened
+after dismissal, and selecting a rate left the current track paused.

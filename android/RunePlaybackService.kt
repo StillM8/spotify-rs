@@ -162,7 +162,7 @@ class RunePlaybackService : Service() {
         }
     }
 
-    internal fun sync(value: Int, track: String, position: Long, length: Long, seekable: Boolean) {
+    internal fun sync(value: Int, track: String, position: Long, length: Long, seekable: Boolean, speed: Float) {
         val was = state
         if (value == 0) {
             finishPlayback()
@@ -190,7 +190,7 @@ class RunePlaybackService : Service() {
             if (duration >= 0) data.putLong(MediaMetadata.METADATA_KEY_DURATION, duration)
             media.setMetadata(data.build())
         }
-        syncState(if (playing) PlaybackState.STATE_PLAYING else PlaybackState.STATE_PAUSED, position, seekable)
+        syncState(if (playing) PlaybackState.STATE_PLAYING else PlaybackState.STATE_PAUSED, position, seekable, speed)
         val presentation = title to state
         if (presentation != lastNotification) {
             manager.notify(NOTIFICATION, notification())
@@ -198,13 +198,14 @@ class RunePlaybackService : Service() {
         }
     }
 
-    private fun syncState(newState: Int, position: Long, seekable: Boolean) {
+    private fun syncState(newState: Int, position: Long, seekable: Boolean, speed: Float = 1f) {
         state = newState
         var actions = PlaybackState.ACTION_PLAY or PlaybackState.ACTION_PAUSE or
             PlaybackState.ACTION_PLAY_PAUSE or PlaybackState.ACTION_STOP
         if (seekable) actions = actions or PlaybackState.ACTION_SEEK_TO
+        val effectiveSpeed = speed.takeIf { it in 0.75f..2f } ?: 1f
         media.setPlaybackState(PlaybackState.Builder().setActions(actions)
-            .setState(newState, position, if (newState == PlaybackState.STATE_PLAYING) 1f else 0f,
+            .setState(newState, position, if (newState == PlaybackState.STATE_PLAYING) effectiveSpeed else 0f,
                 SystemClock.elapsedRealtime()).build())
     }
 

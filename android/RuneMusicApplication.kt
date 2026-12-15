@@ -69,8 +69,8 @@ class RuneMusicApplication : Application(), Application.ActivityLifecycleCallbac
     }
 
     @Suppress("unused")
-    fun syncPlayback(owner: Long, state: Int, title: String, position: Long, duration: Long, seekable: Boolean) {
-        main.post { playback?.takeIf { it.owner == owner }?.sync(state, title, position, duration, seekable) }
+    fun syncPlayback(owner: Long, state: Int, title: String, position: Long, duration: Long, seekable: Boolean, speed: Float) {
+        main.post { playback?.takeIf { it.owner == owner }?.sync(state, title, position, duration, seekable, speed) }
     }
 
     internal external fun playbackCommand(owner: Long, action: Int, position: Long)

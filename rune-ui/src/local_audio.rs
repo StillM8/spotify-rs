@@ -5,6 +5,8 @@
 mod local_eq;
 #[path = "local_gapless.rs"]
 mod local_gapless;
+#[path = "local_speed.rs"]
+mod local_speed;
 #[cfg(target_os = "android")]
 use crate::android_output::Output as OutputStream;
 use crate::{
@@ -15,6 +17,7 @@ use crate::{
 };
 pub use local_eq::EqPreset;
 use local_eq::{EqControl, Equalized};
+pub(crate) use local_speed::PlaybackRate;
 use rodio::{Decoder, Sink, Source};
 #[cfg(not(target_os = "android"))]
 use rodio::{OutputStream, OutputStreamBuilder};
@@ -46,6 +49,9 @@ pub struct AudioSnapshot {
     pub playing: bool,
     pub loading: bool,
     pub seekable: bool,
+    pub(crate) playback_rate: PlaybackRate,
+    pub(crate) playback_rate_eligible: bool,
+    playback_rate_ack: u64,
     pub(crate) sleep_timer_eligible: bool,
     pub(crate) sleep_timer: SleepTimerState,
     pub(crate) bookmark_key: Option<TrackKey>,
@@ -182,6 +188,8 @@ pub struct LocalAudio {
     queue_owned: bool,
     confirmed_queue: Option<Arc<QueueSession>>,
     sent_queue_modes: Option<(bool, QueueModes)>,
+    rate_request_id: u64,
+    rate_requested: Option<((u64, u64), u64, PlaybackRate)>,
     bookmark_request_id: u64,
     bookmark_result: Option<(u64, Receiver<Result<(), String>>)>,
     gapless_enabled: bool,
@@ -247,6 +255,7 @@ pub(crate) enum Command {
     QueueSettings(u64, bool, QueueModes),
     MoveQueue(u64, Direction),
     Gapless(bool),
+    SetPlaybackRate((u64, u64), u64, PlaybackRate),
     StartSleepTimer((u64, u64), SleepTimerMode),
     CancelSleepTimer,
     #[cfg(test)]
@@ -459,6 +468,8 @@ impl LocalAudio {
             self.sent_queue_modes = None;
             self.snapshot.occurrence = None;
             self.snapshot.bookmark_key = None;
+            self.snapshot.playback_rate = PlaybackRate::X100;
+            self.snapshot.playback_rate_eligible = false;
             self.snapshot.sleep_timer = SleepTimerState::Off;
             self.snapshot.sleep_timer_eligible = false;
             self.send(Command::StopGeneration(self.file_revision));
@@ -481,6 +492,25 @@ impl LocalAudio {
         if self.worker.is_some() {
             self.send(Command::CancelSleepTimer);
         }
+    }
+
+    pub(crate) fn set_playback_rate(&mut self, rate: PlaybackRate) -> bool {
+        if !self.snapshot.playback_rate_eligible || self.snapshot.loading || self.worker.is_none() {
+            return false;
+        }
+        let key = self.track_key();
+        let chosen = self
+            .rate_requested
+            .filter(|(track, _, _)| *track == key)
+            .map_or(self.snapshot.playback_rate, |(_, _, pending)| pending);
+        if chosen == rate {
+            return true; // Do not invalidate an existing gapless linkage.
+        }
+        self.rate_request_id = self.rate_request_id.wrapping_add(1).max(1);
+        let request = self.rate_request_id;
+        self.rate_requested = Some((key, request, rate));
+        self.send(Command::SetPlaybackRate(key, request, rate));
+        true
     }
 
     pub fn seek(&mut self, position: Duration) {
@@ -552,6 +582,11 @@ impl LocalAudio {
                 let changed =
                     snapshot != self.snapshot || queue_changed(&self.confirmed_queue, &queue);
                 self.queue_owned = queue.is_some() || (snapshot.loading && self.queue_owned);
+                if self.rate_requested.is_some_and(|(key, request, _)| {
+                    key != (id, snapshot.sequence) || request == snapshot.playback_rate_ack
+                }) {
+                    self.rate_requested = None;
+                }
                 self.snapshot = snapshot;
                 self.confirmed_queue = queue;
                 return changed;
@@ -567,6 +602,12 @@ impl LocalAudio {
                     changed |=
                         snapshot != self.snapshot || queue_changed(&self.confirmed_queue, &queue);
                     self.queue_owned = queue.is_some() || (snapshot.loading && self.queue_owned);
+                    if self.rate_requested.is_some_and(|(key, request, _)| {
+                        key != (revision, snapshot.sequence)
+                            || request == snapshot.playback_rate_ack
+                    }) {
+                        self.rate_requested = None;
+                    }
                     self.snapshot = snapshot;
                     self.confirmed_queue = queue;
                 }
@@ -596,6 +637,7 @@ impl LocalAudio {
                 | Command::QueueSettings(..)
                 | Command::MoveQueue(..)
                 | Command::Gapless(..)
+                | Command::SetPlaybackRate(..)
                 | Command::StartSleepTimer(_, SleepTimerMode::EndOfTrack)
                 | Command::StopGeneration(..)
                 | Command::Seek(..)
@@ -660,6 +702,7 @@ impl LocalAudio {
     }
 
     fn failed(&mut self, error: String) {
+        self.rate_requested = None;
         self.queue_owned = false;
         self.confirmed_queue = None;
         self.sent_queue_modes = None;
@@ -667,6 +710,8 @@ impl LocalAudio {
         self.snapshot.playing = false;
         self.snapshot.seekable = false;
         self.snapshot.bookmark_key = None;
+        self.snapshot.playback_rate = PlaybackRate::X100;
+        self.snapshot.playback_rate_eligible = false;
         self.snapshot.sleep_timer = SleepTimerState::Off;
         self.snapshot.sleep_timer_eligible = false;
         self.snapshot.ended = false;
@@ -809,10 +854,15 @@ struct Deck {
     offset: Duration,
     gapless: Option<Arc<local_gapless::Segment>>,
     replay_gain: f32,
+    tempo: Option<local_speed::TempoClock>,
+    gapless_spare: Option<Arc<local_gapless::Segment>>,
 }
 
 impl Deck {
     fn position(&self) -> Duration {
+        if let Some(tempo) = &self.tempo {
+            return self.offset.saturating_add(tempo.elapsed());
+        }
         self.gapless.as_ref().map_or_else(
             || self.offset.saturating_add(self.sink.get_pos()),
             |segment| segment.position(),
@@ -974,6 +1024,17 @@ impl Engine {
         gain: f32,
         gapless: Option<Arc<local_gapless::Segment>>,
     ) -> Result<Deck, String> {
+        self.deck_at_rate(p, eq, gain, gapless, PlaybackRate::X100)
+    }
+
+    fn deck_at_rate(
+        &mut self,
+        p: Prepared,
+        eq: &EqControl,
+        gain: f32,
+        gapless: Option<Arc<local_gapless::Segment>>,
+        rate: PlaybackRate,
+    ) -> Result<Deck, String> {
         if self.stream.is_none() {
             #[cfg(target_os = "android")]
             let stream = OutputStream::open()?;
@@ -992,10 +1053,20 @@ impl Engine {
         sink.pause();
         sink.set_volume(gain);
         let mut info = p.info;
+        info.playback_rate = rate;
+        let mut tempo = None;
         let replay_gain = p
             .fixed_replay_gain
             .unwrap_or_else(|| self.replay_gain.factor(p.replay_factors));
-        if let Some(segment) = &gapless {
+        if rate != PlaybackRate::X100 {
+            let normalized = TrackGain {
+                source: p.source,
+                factor: replay_gain,
+            };
+            let (ready, clock) = local_speed::start(normalized, rate)?;
+            sink.append(Equalized::new(ready, eq.clone(), info.format == "FLAC"));
+            tempo = Some(clock);
+        } else if let Some(segment) = &gapless {
             info.duration = Some(segment.duration());
             info.bookmark_key = segment.bookmark_key().cloned();
             let continuous = local_gapless::Continuous::new(
@@ -1019,6 +1090,8 @@ impl Engine {
             offset: p.offset,
             gapless,
             replay_gain,
+            tempo,
+            gapless_spare: None,
         })
     }
 
@@ -1031,6 +1104,10 @@ impl Engine {
         self.snap.position = deck.position();
         self.snap.playing = playing;
         self.snap.seekable = true;
+        self.snap.playback_rate_eligible = self.origin == FileOrigin::OnDevice
+            && self.snap.bookmark_key.is_some()
+            && self.snap.duration.is_some()
+            && local_speed::supports(self.snap.sample_rate, self.snap.channels);
         self.snap.sleep_timer_eligible = self.origin == FileOrigin::OnDevice;
         #[cfg(target_os = "android")]
         {
@@ -1044,7 +1121,11 @@ impl Engine {
         self.skipped = false;
         self.suppress_fade = false;
         if playing {
-            self.active.as_ref().expect("active deck").sink.play();
+            let deck = self.active.as_ref().expect("active deck");
+            if let Some(tempo) = &deck.tempo {
+                tempo.running(true);
+            }
+            deck.sink.play();
         }
     }
 
@@ -1583,6 +1664,7 @@ impl Engine {
     /// If preparation cannot finish before EOF the normal deck path wins.
     fn stage_gapless(&mut self) {
         if !self.gapless_enabled
+            || self.snap.playback_rate != PlaybackRate::X100
             || self.queue_modes.crossfade_seconds != 0
             || self.gapless_pending.is_some()
             || self.gapless_ready.is_some()
@@ -1726,6 +1808,8 @@ impl Engine {
         self.active = None;
         self.snap.playing = false;
         self.snap.seekable = false;
+        self.snap.playback_rate = PlaybackRate::X100;
+        self.snap.playback_rate_eligible = false;
         self.snap.sleep_timer_eligible = false;
         self.snap.bookmark_key = None;
         self.snap.ended = true;
@@ -1802,12 +1886,15 @@ impl Engine {
             }
             if play && let Some(target) = self.deferred_seek.take() {
                 self.snap.playing = true;
-                self.seek(self.key(), target);
+                self.seek(self.key(), target, eq);
                 self.snap.playing = false;
             }
         }
         if let Some(deck) = &self.active {
             self.snap.position = deck.position();
+            if let Some(tempo) = &deck.tempo {
+                tempo.running(play);
+            }
             if play {
                 deck.sink.play();
                 if let Some(blend) = &self.blend {
@@ -1845,8 +1932,21 @@ impl Engine {
         }
     }
 
-    fn seek(&mut self, key: (u64, u64), position: Duration) {
+    fn seek(&mut self, key: (u64, u64), position: Duration, eq: &EqControl) {
         if self.key() != key || self.active.is_none() {
+            return;
+        }
+        if self.snap.playback_rate != PlaybackRate::X100 {
+            let target = self.snap.duration.map_or(position, |end| {
+                position.min(end.saturating_sub(Duration::from_millis(1)))
+            });
+            let result = self
+                .snap
+                .bookmark_key
+                .clone()
+                .ok_or("The active file is unavailable.".into())
+                .and_then(|identity| self.seek_bookmark(key, &identity, target, eq));
+            self.snap.error = result.err();
             return;
         }
         self.discard_gapless();
@@ -1882,6 +1982,67 @@ impl Engine {
         target: Duration,
         eq: &EqControl,
     ) -> Result<(), String> {
+        self.restart_at_rate(key, identity, target, self.snap.playback_rate, eq)
+    }
+
+    fn set_playback_rate(&mut self, key: (u64, u64), rate: PlaybackRate, eq: &EqControl) {
+        if self.key() != key || !self.snap.playback_rate_eligible || self.snap.playback_rate == rate
+        {
+            return;
+        }
+        let Some(active) = self.active.as_ref() else {
+            return;
+        };
+        let Some(identity) = self.snap.bookmark_key.clone() else {
+            return;
+        };
+        // Freeze the old deck while preparing the replacement. Otherwise a
+        // slow file seek would let it play ahead of the captured cursor and
+        // repeat that audio after switching rates.
+        let was_playing = self.snap.playing;
+        active.sink.pause();
+        if let Some(tempo) = &active.tempo {
+            tempo.running(false);
+        }
+        let raw = active.position();
+        #[cfg(target_os = "android")]
+        let raw = self
+            .deferred_seek
+            .filter(|_| !self.snap.playing)
+            .unwrap_or(raw);
+        let target = self.snap.duration.map_or(raw, |end| {
+            raw.min(end.saturating_sub(Duration::from_millis(1)))
+        });
+        self.cancel_blend(true);
+        self.suppress_fade = true;
+        let result = self.restart_at_rate(key, &identity, target, rate, eq);
+        if result.is_err()
+            && was_playing
+            && self.key() == key
+            && self.requested_revision.load(Ordering::Acquire) == key.0
+            && let Some(active) = &self.active
+        {
+            if let Some(tempo) = &active.tempo {
+                tempo.running(true);
+            }
+            active.sink.play();
+        }
+        if self.key() == key
+            && self.requested_revision.load(Ordering::Acquire) == key.0
+            && self.plan_epoch == self.handoff_epoch.load(Ordering::Acquire)
+        {
+            self.snap.error = result.err();
+        }
+    }
+
+    fn restart_at_rate(
+        &mut self,
+        key: (u64, u64),
+        identity: &TrackKey,
+        target: Duration,
+        rate: PlaybackRate,
+        eq: &EqControl,
+    ) -> Result<(), String> {
         let same_occurrence = |this: &Self| {
             this.key() == key
                 && this.revision == this.requested_revision.load(Ordering::Acquire)
@@ -1904,7 +2065,23 @@ impl Engine {
         let Some(active) = &self.active else {
             return Err("This track is no longer active.".into());
         };
-        let gapless = active.gapless.as_ref().map(|segment| segment.restart());
+        let backing = active
+            .gapless
+            .as_ref()
+            .map(|segment| segment.restart())
+            .or_else(|| {
+                active.gapless_spare.as_ref().map(|segment| {
+                    let latched = active.tempo.as_ref().and_then(|clock| {
+                        (!clock.elapsed().is_zero()).then_some(active.replay_gain)
+                    });
+                    segment.restart_with_gain(latched.or_else(|| segment.played_gain()))
+                })
+            });
+        let gapless = if rate == PlaybackRate::X100 {
+            backing.clone()
+        } else {
+            None
+        };
         let duration = gapless
             .as_ref()
             .map(|segment| segment.duration())
@@ -1919,14 +2096,20 @@ impl Engine {
                 .source
                 .try_seek(target)
                 .map_err(|e| format!("Couldn’t jump to this bookmark: {e}"))?;
-            candidate.fixed_replay_gain = Some(active.replay_gain);
+            candidate.fixed_replay_gain = active
+                .gapless
+                .as_ref()
+                .map_or(Some(active.replay_gain), |segment| segment.played_gain());
         }
         if TrackKey::identify(&path).ok().as_ref() != Some(identity) {
             return Err("The local file changed during this bookmark jump.".into());
         }
         candidate.offset = target;
         candidate.info.occurrence = self.snap.occurrence;
-        let deck = self.deck_with_pcm(candidate, eq, 1., gapless)?;
+        let mut deck = self.deck_at_rate(candidate, eq, 1., gapless, rate)?;
+        if rate != PlaybackRate::X100 {
+            deck.gapless_spare = backing;
+        }
         if !same_occurrence(self) {
             return Err("This track is no longer active.".into());
         }
@@ -2031,6 +2214,8 @@ impl Engine {
         self.snap.position = Duration::ZERO;
         self.snap.playing = false;
         self.snap.seekable = false;
+        self.snap.playback_rate = PlaybackRate::X100;
+        self.snap.playback_rate_eligible = false;
         self.snap.sleep_timer_eligible = false;
         self.snap.ended = false;
         self.snap.error = None;
@@ -2110,7 +2295,10 @@ impl Engine {
             return;
         }
 
-        if self.fade_for != Duration::ZERO && !self.suppress_fade {
+        if self.snap.playback_rate == PlaybackRate::X100
+            && self.fade_for != Duration::ZERO
+            && !self.suppress_fade
+        {
             self.prefetch();
             let Some(next) = self.prepared.as_ref() else {
                 return;
@@ -2214,10 +2402,14 @@ fn audio_worker(
                 32
             } else {
                 android_audio_interval(
-                    e.snap
-                        .duration
-                        .map(|end| end.saturating_sub(e.snap.position)),
-                    if e.suppress_fade || e.prepared.is_none() {
+                    e.snap.duration.map(|end| {
+                        end.saturating_sub(e.snap.position)
+                            .div_f32(e.snap.playback_rate.as_f32())
+                    }),
+                    if e.snap.playback_rate != PlaybackRate::X100
+                        || e.suppress_fade
+                        || e.prepared.is_none()
+                    {
                         Duration::ZERO
                     } else {
                         e.fade_for
@@ -2340,7 +2532,7 @@ fn audio_worker(
                 }
             }
             #[cfg(target_os = "android")]
-            Ok(Command::SeekCurrent(target)) => e.seek(e.key(), target),
+            Ok(Command::SeekCurrent(target)) => e.seek(e.key(), target, &eq),
             Ok(Command::Open(id, paths, origin)) => e.open(id, paths, origin, &eq),
             Ok(Command::OpenQueue(id, queue, paused, modes)) => {
                 e.open_queue(id, queue, paused, modes, &eq)
@@ -2348,6 +2540,10 @@ fn audio_worker(
             Ok(Command::QueueSettings(id, shuffle, modes)) => e.queue_settings(id, shuffle, modes),
             Ok(Command::MoveQueue(id, direction)) => e.queue_move(id, direction, &eq),
             Ok(Command::Gapless(enabled)) => e.set_gapless(enabled),
+            Ok(Command::SetPlaybackRate(key, request, rate)) => {
+                e.set_playback_rate(key, rate, &eq);
+                e.snap.playback_rate_ack = request;
+            }
             Ok(Command::StartSleepTimer(key, mode)) => {
                 e.start_sleep_timer(key, mode, Instant::now())
             }
@@ -2373,7 +2569,7 @@ fn audio_worker(
             Ok(Command::SetPlaying(play)) => e.set_playing(play, &eq),
             #[cfg(target_os = "android")]
             Ok(Command::Stop) => e.stop(),
-            Ok(Command::Seek(key, target)) => e.seek(key, target),
+            Ok(Command::Seek(key, target)) => e.seek(key, target, &eq),
             Ok(Command::SeekBookmark(key, identity, target, reply)) => {
                 let result = e.seek_bookmark(key, &identity, target, &eq);
                 bookmark_ack = Some((reply, result));
@@ -2386,7 +2582,7 @@ fn audio_worker(
                 } else {
                     current.saturating_add(offset)
                 };
-                e.seek(key, target);
+                e.seek(key, target, &eq);
             }
             Ok(Command::Stamped(..)) => unreachable!("only one frontend command stamp"),
             Err(RecvTimeoutError::Timeout) => {
@@ -2421,6 +2617,8 @@ fn audio_worker(
                         .as_ref()
                         .is_none_or(|(revision, prev, queue): &WorkerUpdate| {
                             *revision != e.revision
+                                || prev.playback_rate != e.snap.playback_rate
+                                || prev.playback_rate_ack != e.snap.playback_rate_ack
                                 || prev.playing != e.snap.playing
                                 || prev.loading != e.snap.loading
                                 || prev.seekable != e.snap.seekable
@@ -2499,6 +2697,110 @@ mod tests {
         };
         empty.finish_sleep_timer(&EqControl::default());
         assert!(empty.sleep_timer.wait(now, false).is_none());
+    }
+
+    #[cfg(not(target_os = "android"))]
+    #[test]
+    fn choosing_active_speed_is_true_noop_but_pending_rate_can_be_reverted() {
+        let (commands, receive) = mpsc::channel();
+        let (_updates, updates) = mpsc::channel();
+        let mut audio = LocalAudio::default();
+        audio.worker = Some(Worker { commands, updates });
+        audio.snapshot.playback_rate_eligible = true;
+        assert!(audio.set_playback_rate(PlaybackRate::X100));
+        assert_eq!(audio.handoff_epoch.load(Ordering::Acquire), 0);
+        assert!(matches!(receive.try_recv(), Err(mpsc::TryRecvError::Empty)));
+        assert!(audio.set_playback_rate(PlaybackRate::X150));
+        assert!(audio.set_playback_rate(PlaybackRate::X150));
+        assert!(
+            matches!(receive.try_recv(), Ok(Command::Stamped(1, cmd)) if matches!(*cmd, Command::SetPlaybackRate(_,1,PlaybackRate::X150)))
+        );
+        assert!(matches!(receive.try_recv(), Err(mpsc::TryRecvError::Empty)));
+        assert!(audio.set_playback_rate(PlaybackRate::X100));
+        assert!(
+            matches!(receive.try_recv(), Ok(Command::Stamped(2, cmd)) if matches!(*cmd, Command::SetPlaybackRate(_,2,PlaybackRate::X100)))
+        );
+    }
+
+    #[test]
+    #[ignore = "requires generated FLAC fixtures and a paced silent ALSA device"]
+    fn speed_device_preserves_source_seek_paused_queue_and_resets_next() {
+        let a = PathBuf::from(std::env::var_os("RUNE_CROSSFADE_FIRST").unwrap());
+        let b = PathBuf::from(std::env::var_os("RUNE_CROSSFADE_SECOND").unwrap());
+        let mut player = LocalAudio::default();
+        let queue = QueueSession::new(vec![a.clone(), b], Some(0), false, 91).unwrap();
+        player.open_queue_with_modes(
+            queue,
+            true,
+            QueueModes {
+                crossfade_seconds: 1,
+                ..Default::default()
+            },
+        );
+        spin(&mut player, |s| s.seekable && s.playback_rate_eligible);
+        let key = player.track_key();
+        let duration = player.snapshot().duration;
+        assert!(player.start_sleep_timer(SleepTimerMode::Minutes(15)));
+        assert!(player.set_playback_rate(PlaybackRate::X150));
+        spin(&mut player, |s| s.playback_rate == PlaybackRate::X150);
+        assert!(!player.snapshot().playing);
+        assert_eq!(player.track_key(), key);
+        assert_eq!(player.snapshot().duration, duration);
+        assert!(matches!(
+            player.snapshot().sleep_timer,
+            SleepTimerState::Countdown { .. }
+        ));
+
+        let target = Duration::from_millis(450);
+        player.seek(target);
+        spin(&mut player, |s| s.position == target);
+        assert!(!player.snapshot().playing);
+        let id = player.snapshot().bookmark_key.clone().unwrap();
+        let bookmark = Duration::from_millis(330);
+        let request = player.seek_bookmark(&id, bookmark).unwrap();
+        spin(&mut player, |s| s.position == bookmark);
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            if let Some((id, result)) = player.take_bookmark_seek_result() {
+                assert_eq!(id, request);
+                result.unwrap();
+                break;
+            }
+            assert!(Instant::now() < deadline);
+            thread::sleep(Duration::from_millis(3));
+        }
+        assert!(!player.snapshot().playing);
+        assert_eq!(player.track_key(), key);
+        assert_eq!(player.snapshot().playback_rate, PlaybackRate::X150);
+        player.play();
+        spin(&mut player, |s| s.playing && s.position > bookmark);
+        loop {
+            player.poll();
+            assert!(!player.snapshot().crossfading);
+            if player.snapshot().occurrence.is_some_and(|o| o.slot == 1) {
+                break;
+            }
+            assert!(Instant::now() < deadline);
+            thread::sleep(Duration::from_millis(3));
+        }
+        assert_eq!(player.snapshot().playback_rate, PlaybackRate::X100);
+        assert!(matches!(
+            player.snapshot().sleep_timer,
+            SleepTimerState::Countdown { .. }
+        ));
+        assert!(player.set_playback_rate(PlaybackRate::X150));
+        assert!(player.set_playback_rate(PlaybackRate::X100));
+        let final_rate = player.rate_request_id;
+        spin(&mut player, |s| s.playback_rate_ack == final_rate);
+        let reverted_at = player.snapshot().position;
+        spin(&mut player, |s| {
+            s.playback_rate == PlaybackRate::X100 && s.playing && s.position > reverted_at
+        });
+
+        player.open_server_buffer(a);
+        spin(&mut player, |s| s.playing && !s.playback_rate_eligible);
+        assert!(!player.set_playback_rate(PlaybackRate::X200));
+        assert_eq!(player.snapshot().playback_rate, PlaybackRate::X100);
     }
 
     #[test]

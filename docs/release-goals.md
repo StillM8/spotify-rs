@@ -83,6 +83,20 @@ Current behavior: the personal Spotify Library shelf uses Spotify sign-in and se
 - [ ] With prior consent, test already-downloaded tracks in airplane mode on a physical device and test a non-downloaded negative. This verifies Spotify-controlled offline playback, not audio import or an index of Spotify downloads. See [Spotify's offline SDK notes](https://developer.spotify.com/blog/2019-11-27-offline-mobile-sdk).
 - [ ] Keep the public app on official handoff until written scope and access are resolved. A separate tab is not permission to offer a combined player. [Access tiers](https://developer.spotify.com/business/documentation/web-api/concepts/access-tiers) and [Developer Policy](https://developer.spotify.com/policy) govern different parts of approval.
 
+## 9. Pitch-preserving playback speed for local MP3 and FLAC
+
+Use 0.75×, 1×, 1.25×, 1.5×, 1.75×, or 2× for the current item. Keep the media clock and
+bookmark/seek timestamps in file time. Preserve pause and the sleep timer’s wall clock;
+do not change saved transition preferences. Non-1× playback uses a Standard transition.
+Server streams and Spotify are outside this feature.
+
+- [x] Native Linux: captured actual FLAC and variable-rate MP3 PCM with 6.60 s cue spacing at 1× and 4.40 s at
+  1.5×, with the same measured pitches. Verified paused selection, source-time seek,
+  the next-track reset and End of Track sleep behavior.
+- [x] Exercised keyboard, pointer, focus restoration and live native resize down to
+  320×568 at 100% and 130% zoom, including the focus ring and the other Orbit panels.
+- [ ] Verify Android audio, screen-off lifecycle and CPU/power on a physical device.
+
 ## Planned: Connect devices across locations
 
 See the [Connected devices roadmap](feature-parity/connected-devices.md). Start with pairing and control without moving audio, add optional same-account remote access, then prove handoff, headless playback, Home Assistant and thin receivers separately. This is separate from the current playback release gates.

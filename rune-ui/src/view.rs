@@ -4,6 +4,7 @@ use crate::model::{PlaylistView, TrackView};
 use crate::motion;
 use crate::row_actions as actions;
 use crate::sleep_timer_view;
+use crate::playback_rate_view;
 use crate::state::{Page, State};
 use crate::transport::{Action as Playback, TransportInfo};
 use rune::{
@@ -1155,7 +1156,9 @@ fn overlays(
             if s.bookmark_available() {
                 h += bookmark_view::QUICK_HEIGHT;
             }
-            if s.island_open && s.sleep_timer_available() && w < 320. {
+            if s.island_open && w < 320.
+                && (s.sleep_timer_available() || playback_rate_view::available(s))
+            {
                 h += 50.;
             }
             orbit_anchor = Some((w, (height - h - base).max(0.)));
@@ -1190,6 +1193,14 @@ fn overlays(
     if let Some((backdrop, panel)) = sleep_timer_view::overlay(
         s, width, height, inset, solid, orbit_anchor,
     ) {
+        if let Some(backdrop) = backdrop {
+            root = root.child(backdrop);
+        }
+        root = root.child(panel);
+    }
+    if let Some((backdrop, panel)) =
+        playback_rate_view::overlay(s, width, height, inset, solid, orbit_anchor)
+    {
         if let Some(backdrop) = backdrop {
             root = root.child(backdrop);
         }
@@ -1342,6 +1353,11 @@ fn orbit_island(s: &State, info: &TransportInfo, width: f32, height: f32, solid:
     };
     let timer_available = s.sleep_timer_available();
     let timer_inline = timer_available && width >= 426.;
+    let rate_available = playback_rate_view::available(s);
+    let rate_inline = rate_available && (!expanded || width >= 320.);
+    // At the narrowest logical width let artwork and title breathe.
+    // Expanding Orbit brings the normal full transport back.
+    let narrow_compact = rate_inline && !expanded && width < 320.;
     let subtitle = if timer_available && !timer_inline && !expanded {
         match s.sleep_timer_view() {
             crate::sleep_timer_runtime::TimerView::Countdown(secs) =>
@@ -1378,26 +1394,27 @@ fn orbit_island(s: &State, info: &TransportInfo, width: f32, height: f32, solid:
             .child(meta)
             .on_press(|s: &mut State| s.island_open = !s.island_open),
     );
-    let transport = row()
-        .gap(5.)
-        .center_y()
-        .child(orbit_action(
+    let mut transport = row().gap(5.).center_y();
+    if !narrow_compact {
+        transport = transport.child(orbit_action(
             "island-prev",
             "Previous track",
             "previous",
             info.can_skip,
             false,
             Playback::Previous,
-        ))
-        .child(orbit_action(
+        ));
+    }
+    transport = transport.child(orbit_action(
             "island-toggle",
             playback_label,
             if info.playing { "pause" } else { "play" },
             info.can_play,
             true,
             Playback::Toggle,
-        ))
-        .child(orbit_action(
+        ));
+    if !narrow_compact {
+        transport = transport.child(orbit_action(
             "island-next",
             "Next track",
             "next",
@@ -1405,7 +1422,8 @@ fn orbit_island(s: &State, info: &TransportInfo, width: f32, height: f32, solid:
             false,
             Playback::Next,
         ));
-    let transport = transport.child(if info.source == "local" && s.local_audio.queue_owned() {
+    }
+    let other = if info.source == "local" && s.local_audio.queue_owned() {
         orbit_button(crate::queue_view::PLAYER_TRIGGER, "Open local queue", "queue", true, false, |_| {})
             .expanded(s.queue_panel_open)
             .on_press(|s: &mut State, tx: &mut rune::Tx| {
@@ -1418,7 +1436,10 @@ fn orbit_island(s: &State, info: &TransportInfo, width: f32, height: f32, solid:
             if expanded { "down" } else { "up" }, true, false,
             |s| s.island_open = !s.island_open,
         )
-    });
+    };
+    if !narrow_compact || width >= 255. {
+        transport = transport.child(other);
+    }
     let transport = if timer_inline {
         transport.child(sleep_timer_view::control(s))
     } else {
@@ -1435,16 +1456,17 @@ fn orbit_island(s: &State, info: &TransportInfo, width: f32, height: f32, solid:
         .px(if expanded { 16. } else { 11. })
         .py(if expanded { 12. } else { 10. })
         .gap(8.);
-    panel = panel.child(
-        row()
-            .key("orbit-head")
-            .w_full()
-            .center_y()
-            .gap(9.)
-            .frame_motion(motion::LEAD)
-            .child(title_control)
-            .child(transport),
-    );
+    let mut head = row()
+        .key("orbit-head")
+        .w_full()
+        .center_y()
+        .gap(9.)
+        .frame_motion(motion::LEAD)
+        .child(title_control);
+    if rate_inline {
+        head = head.child(playback_rate_view::control(s));
+    }
+    panel = panel.child(head.child(transport));
     if expanded {
         let status = if info.source == "local" && s.local_audio.snapshot().crossfading {
             "CROSSFADING"
@@ -1533,12 +1555,24 @@ fn orbit_island(s: &State, info: &TransportInfo, width: f32, height: f32, solid:
             .gap(8.)
             .child(timeline)
             .child(controls);
-        if timer_available && width < 320. {
-            details = details.child(
-                row().w_full().gap(7.).center_y()
-                    .child(label("Sleep timer", 11., 610., MUTED).grow(1.).min_w(0.))
-                    .child(sleep_timer_view::control(s)),
-            );
+        if width < 320. && (timer_available || rate_available) {
+            let l = s.preferences.language;
+            let mut extras = row().w_full().gap(7.).center_y()
+                .child(label(
+                    if rate_available && !timer_available {
+                        l.tr("Playback speed", "Velocidad")
+                    } else {
+                        l.tr("Sleep timer", "Temporizador")
+                    },
+                    11., 610., MUTED,
+                ).grow(1.).min_w(0.).truncate_fade());
+            if timer_available {
+                extras = extras.child(sleep_timer_view::control(s));
+            }
+            if rate_available {
+                extras = extras.child(playback_rate_view::control(s));
+            }
+            details = details.child(extras);
         }
         if info.source == "spotify" {
             let vol = s.playback.as_ref().and_then(|p| p.volume).unwrap_or(70);

@@ -76,7 +76,7 @@ impl Session {
             env.call_method(
                 app,
                 "syncPlayback",
-                "(JILjava/lang/String;JJZ)V",
+                "(JILjava/lang/String;JJZF)V",
                 &[
                     JValue::Long(self.0 as i64),
                     JValue::Int(mode),
@@ -84,6 +84,7 @@ impl Session {
                     JValue::Long(millis(state.position)),
                     JValue::Long(state.duration.map_or(-1, millis)),
                     JValue::Bool(state.seekable as jboolean),
+                    JValue::Float(state.playback_rate.as_f32()),
                 ],
             )?
             .v()
