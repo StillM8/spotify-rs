@@ -252,7 +252,9 @@ pub fn render(s: &State, cx: &mut Cx<State>) -> El {
     } else {
         0.
     };
-    let content_width = width - 2. * inset - sidebar_width;
+    let queue_docked = !phone && s.queue_panel_open && s.local_audio.queue_session().is_some();
+    let content_width = width - 2. * inset - sidebar_width
+        - if queue_docked { 310. + nav::LIBRARY_DOCK_GAP } else { 0. };
     let compact = content_width < 880.;
     let reduce_glass = cx.system_reduced_transparency();
     let info = s.transport_info();
@@ -310,6 +312,10 @@ pub fn render(s: &State, cx: &mut Cx<State>) -> El {
     if show_sidebar {
         body = body.child(nav::dock(s));
     }
+    let mut body = body.child(main);
+    if queue_docked && let Some(queue) = crate::queue_view::panel(s, width, height) {
+        body = body.child(queue);
+    }
     let mut page = col()
         .key("page-shell")
         .w_full()
@@ -318,7 +324,7 @@ pub fn render(s: &State, cx: &mut Cx<State>) -> El {
         .padding(inset)
         .fill(c(BG))
         .child(if phone { nav::phone_bar(s) } else { nav::bar(s, width, docked) })
-        .child(body.child(main));
+        .child(body);
     if s.premium && s.devices_open {
         page = page.child(device_picker(s));
     }
@@ -1082,6 +1088,10 @@ fn overlays(
             .h_full()
             .child(content)
             .key_layer(move |s: &mut State, event, tx| {
+                if s.queue_panel_open && event.key == rune::Key::Escape {
+                    s.queue_panel_open = false;
+                    return true;
+                }
                 if event.mods.shift && event.is_command('l') {
                     crate::navigation::toggle_library(s, tx, docked);
                     return true;
@@ -1124,6 +1134,13 @@ fn overlays(
                 .absolute((width - 361.).max(12.), 23.)
                 .raise(),
         );
+    }
+    if width < crate::navigation::PHONE_MAX_WIDTH
+        && let Some(panel) = crate::queue_view::panel(s, width, height)
+    {
+        root = root.child(el().key("local-queue-backdrop").w_full().h_full()
+            .absolute(0., 0.).fill(c(BG).alpha(0.52))
+            .on_press(|s: &mut State| s.queue_panel_open = false).raise()).child(panel);
     }
     root
 }
@@ -1320,19 +1337,18 @@ fn orbit_island(s: &State, info: &TransportInfo, width: f32, height: f32, solid:
             info.can_skip,
             false,
             Playback::Next,
-        ))
-        .child(orbit_button(
-            "island-expand",
-            if expanded {
-                "Collapse player"
-            } else {
-                "Expand player"
-            },
-            if expanded { "down" } else { "up" },
-            true,
-            false,
-            |s| s.island_open = !s.island_open,
         ));
+    let transport = transport.child(if info.source == "local" && s.local_audio.queue_owned() {
+        orbit_button("island-local-queue", "Open local queue", "queue", true, false,
+            |s| s.queue_panel_open = !s.queue_panel_open)
+    } else {
+        orbit_button(
+            "island-expand",
+            if expanded { "Collapse player" } else { "Expand player" },
+            if expanded { "down" } else { "up" }, true, false,
+            |s| s.island_open = !s.island_open,
+        )
+    });
     let mut panel = col()
         .key("orbit-player")
         .size(width, height)
@@ -1590,6 +1606,9 @@ pub(crate) fn orbit_icon(icon: &str, color: u32) -> El {
             &[[8.7, 9.], [9.3, 9.]],
             &[[12.9, 9.], [13.5, 9.]],
         ],
+        "queue" => &[
+            &[[4., 5.], [14., 5.]], &[[4., 9.], [14., 9.]], &[[4., 13.], [12., 13.]],
+        ],
         "open" => &[&[[7., 4.], [14., 4.], [14., 11.]], &[[14., 4.], [5., 13.]]],
         "details" => &[
             &[[9., 4.5], [9., 5.]],
@@ -1814,6 +1833,7 @@ fn local_view(s: &State, hover_reveal: bool) -> El {
             "Local audio",
             "MP3 and FLAC on this device, ready to play offline.",
         ))
+        .child(crate::queue_view::collections(s))
         .child(
             col()
                 .w_full()
@@ -1872,6 +1892,7 @@ fn local_view(s: &State, hover_reveal: bool) -> El {
     #[cfg(target_os = "android")]
     let mut page = col().w_full().gap(15.)
         .child(heading("Local audio", "Play MP3 and FLAC offline."))
+        .child(crate::queue_view::collections(s))
         .child(col().w_full().gap(12.).padding(18.).radius(14.).fill(c(SIDE)).border(1., c(LINE))
             .child(kicker("IMPORT AUDIO", ACCENT))
             .child(label("Sillypee keeps an offline copy in this profile. Your original stays where it is.", 13., 500., MUTED).wrap())
@@ -2034,7 +2055,7 @@ pub(crate) fn device_tracks(s: &State, hover_reveal: bool) -> El {
             if current {
                 s.apply_transport(Playback::Toggle);
             } else {
-                s.play_local(selected.clone());
+                s.play_library_occurrence(&selected);
             }
         };
         let base = row()
@@ -2085,22 +2106,27 @@ pub(crate) fn device_tracks(s: &State, hover_reveal: bool) -> El {
                     ),
             );
         let remove = path.clone();
+        let mut items = vec![
+            actions::item(format!("local-menu-play-{i}"), verb, icon, true, play),
+            actions::item(
+                format!("library-remove-{i}"), "Remove from library (keep file)",
+                "close", true, move |s| s.remove_local(&remove),
+            ),
+        ];
+        if let Some(playlist) = s.local_playlist_selected.as_deref().and_then(|id| s.local_playlists.get(id)) {
+            let playlist_id = playlist.id.clone();
+            let path_to_add = path.clone();
+            items.insert(1, actions::item(format!("local-add-playlist-{i}"),
+                format!("Add to {}", playlist.name), "add", true,
+                move |s| s.add_to_local_playlist(&playlist_id, &path_to_add)));
+        }
         page = page.child(actions::attach(
             s,
             id,
             format!("local-actions-{i}"),
             &label_name,
             base,
-            vec![
-                actions::item(format!("local-menu-play-{i}"), verb, icon, true, play),
-                actions::item(
-                    format!("library-remove-{i}"),
-                    "Remove from library (keep file)",
-                    "close",
-                    true,
-                    move |s| s.remove_local(&remove),
-                ),
-            ],
+            items,
         ));
     }
 

@@ -79,6 +79,22 @@ impl Default for Transport {
 }
 
 impl Transport {
+    pub(crate) fn local_shuffle_enabled(&self) -> bool {
+        self.local_shuffle
+    }
+
+    pub(crate) fn queue_modes(&self) -> crate::local_audio::QueueModes {
+        use crate::local_audio::{QueueModes, QueueRepeat};
+        QueueModes {
+            repeat: match self.local_repeat {
+                RepeatMode::Off => QueueRepeat::Off,
+                RepeatMode::Track => QueueRepeat::One,
+                RepeatMode::Context => QueueRepeat::All,
+            },
+            autoplay: self.autoplay,
+            crossfade_seconds: self.crossfade_seconds,
+        }
+    }
     #[cfg(not(target_os = "android"))]
     pub(crate) fn use_idle(&mut self) {
         self.route = Route::Idle;
@@ -239,7 +255,9 @@ impl State {
                     .path
                     .as_ref()
                     .is_some_and(|p| entries.iter().any(|entry| &entry.path == p));
-                let can_toggle_modes = server.is_none() && in_library;
+                let worker_queue = self.local_audio.queue_owned();
+                let can_toggle_modes = server.is_none() && (in_library || worker_queue);
+                let queue_count = self.local_audio.queue_session().map_or(0, |q| q.paths().len());
                 TransportInfo {
                     source: "local",
                     title,
@@ -254,8 +272,11 @@ impl State {
                         "off"
                     },
                     can_play: local.path.is_some() || (server.is_none() && !entries.is_empty()),
-                    can_skip: server.is_none()
-                        && (entries.len() > 1 || (!entries.is_empty() && !in_library)),
+                    can_skip: server.is_none() && (if worker_queue {
+                        queue_count > 1
+                    } else {
+                        entries.len() > 1 || (!entries.is_empty() && !in_library)
+                    }),
                     can_seek: local.seekable && duration > 0,
                     can_toggle_modes,
                 }
@@ -292,12 +313,12 @@ impl State {
                 playing: false,
                 position_ms: 0,
                 duration_ms: 0,
-                shuffle: false,
+                shuffle: self.transport.local_shuffle && self.transport.route != Route::Spotify,
                 repeat: "off",
                 can_play: self.transport.route != Route::Spotify && !entries.is_empty(),
                 can_skip: false,
                 can_seek: false,
-                can_toggle_modes: false,
+                can_toggle_modes: self.transport.route != Route::Spotify && !entries.is_empty(),
             },
         }
     }
@@ -336,6 +357,8 @@ impl State {
                 }
                 Action::Stop => {
                     self.discovery.listens.break_run();
+                    self.checkpoint_local_queue(true);
+                    self.queue_panel_open = false;
                     self.local_audio.stop();
                     true
                 }
@@ -359,20 +382,29 @@ impl State {
                         self.local_audio.seek(Duration::ZERO);
                         return true;
                     }
+                    if self.local_audio.queue_owned() {
+                        return if forward { self.local_audio.queue_next() } else { self.local_audio.queue_previous() };
+                    }
                     self.skip_local(forward, wrap)
                 }
                 Action::Shuffle => {
                     self.transport
                         .set_local_shuffle(!self.transport.local_shuffle);
+                    self.sync_local_queue_modes();
                     true
                 }
                 Action::Repeat => {
                     self.transport.local_repeat = self.transport.local_repeat.next();
+                    self.sync_local_queue_modes();
                     true
                 }
             },
             "spotify" => self.apply_spotify_action(action, &info),
             _ if matches!(action, Action::Play | Action::Toggle) => self.play_first_local(),
+            _ if action == Action::Shuffle => {
+                self.transport.set_local_shuffle(!self.transport.local_shuffle);
+                true
+            }
             _ => cancelled,
         }
     }
@@ -404,11 +436,18 @@ impl State {
             }
             self.transport.observed_local = Some(marker);
         }
-        self.stage_local_order(current);
+        if self.local_audio.queue_owned() {
+            self.sync_local_queue_modes();
+        } else {
+            self.stage_local_order(current);
+        }
         changed
     }
 
     pub(crate) fn stage_local_order(&mut self, current: PathBuf) {
+        if self.local_audio.queue_owned() {
+            return;
+        }
         if self.server_track_label.is_some()
             || !self
                 .library
@@ -446,9 +485,18 @@ impl State {
 
     fn play_first_local(&mut self) -> bool {
         let files = self.library_paths();
-        let order = self.transport.ordered(&files, None);
-        let candidates = ordered_candidates(order, None, true, false, false);
-        self.play_local_candidates(candidates)
+        if files.is_empty() {
+            return false;
+        }
+        let shuffle = self.transport.local_shuffle;
+        self.begin_local_queue(files, if shuffle { None } else { Some(0) }, shuffle)
+    }
+
+    pub(crate) fn sync_local_queue_modes(&mut self) {
+        let modes = self.transport.queue_modes();
+        self.local_audio.set_queue_modes(
+            self.transport.local_shuffle, modes.repeat, modes.autoplay, modes.crossfade_seconds,
+        );
     }
 
     fn skip_local(&mut self, forward: bool, wrap: bool) -> bool {

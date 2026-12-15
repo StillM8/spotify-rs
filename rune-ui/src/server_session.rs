@@ -101,6 +101,9 @@ impl State {
         if !self.source.connected || (self.source.busy && !self.source.is_buffering()) {
             return;
         }
+        self.checkpoint_local_queue(true);
+        self.drop_queued_restore();
+        self.queue_panel_open = false;
         self.cancel_server_playback();
         #[cfg(not(target_os = "android"))]
         if track.can_stream() {

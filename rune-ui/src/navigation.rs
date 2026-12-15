@@ -6,7 +6,7 @@ use crate::{
     view::{ACCENT, BG, CARD, LINE, MUTED, PRIMARY, artwork, c, feedback, label, reveal},
 };
 use rune::{
-    Anim, Color, El, Shape, TextStyle, Transition, col, el, row, text_input,
+    Anim, Color, El, ScrollSpec, Shape, TextStyle, Transition, col, el, row, text_input,
 };
 
 #[derive(Clone, Copy)]
@@ -541,6 +541,7 @@ fn panel(s: &State, pane_width: f32, docked: bool) -> El {
         .fill(c(0x161616))
         .border(1., c(LINE))
         .child(links)
+        .child(crate::queue_view::library_shortcuts(s).max_h(120.).scroll(ScrollSpec::default()))
         .child(crate::library_rail::render(s, compact).grow(1.).min_h(0.))
 }
 

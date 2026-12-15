@@ -3,19 +3,26 @@
 
 #[path = "local_eq.rs"]
 mod local_eq;
+#[cfg(target_os = "android")]
+use crate::android_output::Output as OutputStream;
+use crate::{
+    queue_order::{Direction, Plan, Selection},
+    queue_session::QueueSession,
+};
 pub use local_eq::EqPreset;
 use local_eq::{EqControl, Equalized};
 use rodio::{Decoder, Sink, Source};
 #[cfg(not(target_os = "android"))]
 use rodio::{OutputStream, OutputStreamBuilder};
-#[cfg(target_os = "android")]
-use crate::android_output::Output as OutputStream;
 use std::{
     collections::VecDeque,
     fs::{self, File},
     io::BufReader,
     path::{Path, PathBuf},
-    sync::mpsc::{self, Receiver, RecvTimeoutError, Sender},
+    sync::{
+        Arc,
+        mpsc::{self, Receiver, RecvTimeoutError, Sender},
+    },
     thread,
     time::Duration,
 };
@@ -35,6 +42,7 @@ pub struct AudioSnapshot {
     pub loading: bool,
     pub seekable: bool,
     pub(crate) sequence: u64,
+    pub(crate) occurrence: Option<Selection>,
     pub(crate) crossfading: bool,
     ended: bool,
     pub error: Option<String>,
@@ -47,6 +55,9 @@ pub struct LocalAudio {
     file_revision: u64,
     equalizer: EqControl,
     sent_plan: Option<NextPlan>,
+    queue_owned: bool,
+    confirmed_queue: Option<Arc<QueueSession>>,
+    sent_queue_modes: Option<(bool, QueueModes)>,
     #[cfg(target_os = "android")]
     pub(crate) wake: Option<rune::Waker>,
 }
@@ -54,11 +65,37 @@ pub struct LocalAudio {
 struct Worker {
     commands: Sender<Command>,
     #[cfg(not(target_os = "android"))]
-    updates: Receiver<(u64, AudioSnapshot)>,
+    updates: Receiver<WorkerUpdate>,
     #[cfg(target_os = "android")]
-    updates: std::sync::Arc<std::sync::Mutex<Option<(u64, AudioSnapshot)>>> ,
+    updates: std::sync::Arc<std::sync::Mutex<Option<WorkerUpdate>>>,
 }
 
+type WorkerUpdate = (u64, AudioSnapshot, Option<Arc<QueueSession>>);
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum QueueRepeat {
+    #[default]
+    Off,
+    All,
+    One,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct QueueModes {
+    pub repeat: QueueRepeat,
+    pub autoplay: bool,
+    pub crossfade_seconds: u8,
+}
+
+impl Default for QueueModes {
+    fn default() -> Self {
+        Self {
+            repeat: QueueRepeat::Off,
+            autoplay: true,
+            crossfade_seconds: 0,
+        }
+    }
+}
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct NextPlan {
     key: (u64, u64),
@@ -70,6 +107,10 @@ pub(crate) struct NextPlan {
 
 pub(crate) enum Command {
     Open(u64, Vec<PathBuf>),
+    OpenQueue(u64, QueueSession, bool, QueueModes),
+    QueueSettings(u64, bool, QueueModes),
+    MoveQueue(u64, Direction),
+    StopGeneration(u64),
     Plan(NextPlan),
     #[cfg(target_os = "android")]
     SeekCurrent(Duration),
@@ -79,6 +120,7 @@ pub(crate) enum Command {
     Retire,
     SetPlaying(bool),
     Toggle,
+    #[cfg(target_os = "android")]
     Stop,
     Seek((u64, u64), Duration),
     SeekRelative((u64, u64), i32),
@@ -101,9 +143,91 @@ impl LocalAudio {
         };
         self.file_revision = self.file_revision.wrapping_add(1);
         self.sent_plan = None;
+        self.queue_owned = false;
+        self.confirmed_queue = None;
+        self.sent_queue_modes = None;
         self.snapshot = initial_snapshot(path);
         self.snapshot.loading = true;
         self.send(Command::Open(self.file_revision, paths));
+    }
+
+    pub(crate) fn open_queue(&mut self, session: QueueSession, start_paused: bool) {
+        self.open_queue_with_modes(session, start_paused, QueueModes::default());
+    }
+
+    pub(crate) fn open_queue_with_modes(
+        &mut self,
+        session: QueueSession,
+        start_paused: bool,
+        modes: QueueModes,
+    ) {
+        let plan = session.start_plan();
+        let Some(first) = plan
+            .candidates()
+            .first()
+            .and_then(|selection| session.path(*selection))
+        else {
+            return;
+        };
+        self.file_revision = self.file_revision.wrapping_add(1);
+        self.sent_plan = None;
+        self.queue_owned = true;
+        self.confirmed_queue = None;
+        self.snapshot = initial_snapshot(first.to_owned());
+        self.snapshot.loading = true;
+        self.sent_queue_modes = Some((session.shuffle(), modes));
+        self.send(Command::OpenQueue(
+            self.file_revision,
+            session,
+            start_paused,
+            modes,
+        ));
+    }
+
+    pub(crate) fn queue_owned(&self) -> bool {
+        self.queue_owned
+    }
+
+    pub(crate) fn queue_session(&self) -> Option<&QueueSession> {
+        self.confirmed_queue.as_deref()
+    }
+
+    pub(crate) fn queue_ack(&self) -> Option<Arc<QueueSession>> {
+        self.confirmed_queue.clone()
+    }
+
+    pub(crate) fn set_queue_modes(
+        &mut self,
+        shuffle: bool,
+        repeat: QueueRepeat,
+        autoplay: bool,
+        crossfade_seconds: u8,
+    ) {
+        let modes = QueueModes {
+            repeat,
+            autoplay,
+            crossfade_seconds: crossfade_seconds.min(12),
+        };
+        if self.queue_owned && self.sent_queue_modes != Some((shuffle, modes)) {
+            self.sent_queue_modes = Some((shuffle, modes));
+            self.send(Command::QueueSettings(self.file_revision, shuffle, modes));
+        }
+    }
+
+    fn queue_move(&mut self, direction: Direction) -> bool {
+        if !self.queue_owned {
+            return false;
+        }
+        self.send(Command::MoveQueue(self.file_revision, direction));
+        true
+    }
+
+    pub(crate) fn queue_next(&mut self) -> bool {
+        self.queue_move(Direction::Next)
+    }
+
+    pub(crate) fn queue_previous(&mut self) -> bool {
+        self.queue_move(Direction::Previous)
     }
 
     pub(crate) fn track_key(&self) -> (u64, u64) {
@@ -115,7 +239,7 @@ impl LocalAudio {
         let Some(current) = self.snapshot.path.clone() else {
             return;
         };
-        if self.worker.is_none() {
+        if self.worker.is_none() || self.queue_owned {
             return;
         }
         let plan = NextPlan {
@@ -156,7 +280,13 @@ impl LocalAudio {
 
     pub fn stop(&mut self) {
         if self.worker.is_some() {
-            self.send(Command::Stop);
+            self.file_revision = self.file_revision.wrapping_add(1);
+            self.sent_plan = None;
+            self.queue_owned = false;
+            self.confirmed_queue = None;
+            self.sent_queue_modes = None;
+            self.snapshot.occurrence = None;
+            self.send(Command::StopGeneration(self.file_revision));
         }
     }
 
@@ -187,11 +317,15 @@ impl LocalAudio {
         #[cfg(target_os = "android")]
         {
             let mut slot = worker.updates.lock().unwrap();
-            if let Some((id, snapshot)) = slot.take()
-                && id == self.file_revision && snapshot != self.snapshot
+            if let Some((id, snapshot, queue)) = slot.take()
+                && id == self.file_revision
             {
+                let changed =
+                    snapshot != self.snapshot || queue_changed(&self.confirmed_queue, &queue);
                 self.snapshot = snapshot;
-                return true;
+                self.queue_owned = queue.is_some();
+                self.confirmed_queue = queue;
+                return changed;
             }
             return false;
         }
@@ -200,11 +334,12 @@ impl LocalAudio {
         #[cfg(not(target_os = "android"))]
         loop {
             match worker.updates.try_recv() {
-                Ok((revision, snapshot)) if revision == self.file_revision => {
-                    if snapshot != self.snapshot {
-                        self.snapshot = snapshot;
-                        changed = true;
-                    }
+                Ok((revision, snapshot, queue)) if revision == self.file_revision => {
+                    changed |=
+                        snapshot != self.snapshot || queue_changed(&self.confirmed_queue, &queue);
+                    self.snapshot = snapshot;
+                    self.queue_owned = queue.is_some();
+                    self.confirmed_queue = queue;
                 }
                 Ok(_) => {}
                 Err(mpsc::TryRecvError::Empty) => return changed,
@@ -254,6 +389,9 @@ impl LocalAudio {
     }
 
     fn failed(&mut self, error: String) {
+        self.queue_owned = false;
+        self.confirmed_queue = None;
+        self.sent_queue_modes = None;
         self.snapshot.loading = false;
         self.snapshot.playing = false;
         self.snapshot.seekable = false;
@@ -262,19 +400,37 @@ impl LocalAudio {
     }
 }
 
+fn queue_changed(a: &Option<Arc<QueueSession>>, b: &Option<Arc<QueueSession>>) -> bool {
+    match (a, b) {
+        (Some(a), Some(b)) => !Arc::ptr_eq(a, b),
+        (None, None) => false,
+        _ => true,
+    }
+}
+
 #[cfg(target_os = "android")]
 impl Drop for Worker {
-    fn drop(&mut self) { let _ = self.commands.send(Command::Retire); }
+    fn drop(&mut self) {
+        let _ = self.commands.send(Command::Retire);
+    }
 }
 
 struct Prepared {
     source: Decoder<BufReader<File>>,
     info: AudioSnapshot,
+    offset: Duration,
 }
 
 struct Deck {
     sink: Sink,
     info: AudioSnapshot,
+    offset: Duration,
+}
+
+impl Deck {
+    fn position(&self) -> Duration {
+        self.offset.saturating_add(self.sink.get_pos())
+    }
 }
 
 struct Blend {
@@ -291,6 +447,11 @@ struct Engine {
     blend: Option<Blend>,
     prepared: Option<Prepared>,
     queued: VecDeque<PathBuf>,
+    queue: Option<QueueSession>,
+    queue_ack: Option<Arc<QueueSession>>,
+    queue_modes: QueueModes,
+    queue_plan: Option<Plan>,
+    queue_candidates: VecDeque<Selection>,
     #[cfg(target_os = "android")]
     loop_order: Vec<PathBuf>,
     fade_for: Duration,
@@ -317,8 +478,14 @@ fn initial_snapshot(path: PathBuf) -> AudioSnapshot {
     AudioSnapshot {
         format: format_for(&path).unwrap_or_default().into(),
         #[cfg(target_os = "android")]
-        display_title: path.file_stem().and_then(|s| s.to_str()).unwrap_or("Audio track")
-            .chars().filter(|c| !c.is_control()).take(120).collect(),
+        display_title: path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("Audio track")
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(120)
+            .collect(),
         path: Some(path),
         ..AudioSnapshot::default()
     }
@@ -340,7 +507,11 @@ fn prepare(path: PathBuf) -> Result<Prepared, String> {
     info.sample_rate = source.sample_rate();
     info.channels = source.channels();
     info.duration = source.total_duration();
-    Ok(Prepared { info, source })
+    Ok(Prepared {
+        info,
+        source,
+        offset: Duration::ZERO,
+    })
 }
 
 impl Engine {
@@ -362,32 +533,52 @@ impl Engine {
             self.stream = Some(stream);
         }
         let sink = Sink::connect_new(self.stream.as_ref().expect("open device").mixer());
+        // A staged/restored deck must not emit a sample before successful
+        // occurrence commit and the caller's initial play/pause decision.
+        sink.pause();
         sink.set_volume(gain);
         sink.append(Equalized::new(
             p.source,
             eq.clone(),
             p.info.format == "FLAC",
         ));
-        Ok(Deck { sink, info: p.info })
+        Ok(Deck {
+            sink,
+            info: p.info,
+            offset: p.offset,
+        })
     }
 
-    fn activate(&mut self, deck: Deck, sequence: u64) {
+    fn activate(&mut self, deck: Deck, sequence: u64, playing: bool) {
         self.snap = deck.info.clone();
         self.snap.sequence = sequence;
-        self.snap.position = deck.sink.get_pos();
-        self.snap.playing = true;
+        self.snap.position = deck.position();
+        self.snap.playing = playing;
         self.snap.seekable = true;
+        #[cfg(target_os = "android")]
+        {
+            // A paused scrub belongs to the previous occurrence, even when
+            // the next occurrence points at the exact same file.
+            self.deferred_seek = None;
+        }
         self.active = Some(deck);
         self.blend = None;
         self.prepared = None;
         self.skipped = false;
         self.suppress_fade = false;
+        if playing {
+            self.active.as_ref().expect("active deck").sink.play();
+        }
     }
 
     fn cancel_blend(&mut self, retry: bool) {
         if let Some(blend) = self.blend.take() {
-            if retry && let Some(path) = blend.next.info.path.clone() {
-                self.queued.push_front(path);
+            if retry {
+                if let Some(selection) = blend.next.info.occurrence {
+                    self.queue_candidates.push_front(selection);
+                } else if let Some(path) = blend.next.info.path.clone() {
+                    self.queued.push_front(path);
+                }
             }
             if let Some(current) = &self.active {
                 current.sink.set_volume(1.);
@@ -403,8 +594,12 @@ impl Engine {
         self.blend = None;
         self.prepared = None;
         #[cfg(target_os = "android")]
-        { self.deferred_seek = None; self.loop_order.clear(); }
+        {
+            self.deferred_seek = None;
+            self.loop_order.clear();
+        }
         self.queued.clear();
+        self.clear_queue();
         self.skipped = false;
         self.suppress_fade = false;
         self.fade_for = Duration::ZERO;
@@ -419,11 +614,16 @@ impl Engine {
                 Ok(p) => match self.deck(p, eq, 1.) {
                     Ok(deck) => {
                         #[cfg(target_os = "android")]
-                        if resume_device && !self.stream.as_ref().is_some_and(|stream| stream.running(true)) {
+                        if resume_device
+                            && !self
+                                .stream
+                                .as_ref()
+                                .is_some_and(|stream| stream.running(true))
+                        {
                             last_error = Some("Android audio output could not start.".into());
                             break;
                         }
-                        self.activate(deck, 0);
+                        self.activate(deck, 0, true);
                         return;
                     }
                     Err(e) => {
@@ -439,7 +639,10 @@ impl Engine {
     }
 
     fn plan(&mut self, plan: NextPlan, eq: &EqControl) {
-        if self.key() != plan.key || self.snap.path.as_ref() != Some(&plan.current) {
+        if self.queue.is_some()
+            || self.key() != plan.key
+            || self.snap.path.as_ref() != Some(&plan.current)
+        {
             return;
         }
         let keep_blend = plan.seconds != 0
@@ -458,7 +661,13 @@ impl Engine {
             self.prepared = None;
         }
         #[cfg(target_os = "android")]
-        { self.loop_order = if plan.loop_order { plan.candidates.clone() } else { Vec::new() }; }
+        {
+            self.loop_order = if plan.loop_order {
+                plan.candidates.clone()
+            } else {
+                Vec::new()
+            };
+        }
         self.queued = plan
             .candidates
             .into_iter()
@@ -474,8 +683,250 @@ impl Engine {
         }
     }
 
+    fn clear_queue(&mut self) {
+        self.queue = None;
+        self.queue_ack = None;
+        self.queue_plan = None;
+        self.queue_candidates.clear();
+    }
+
+    fn confirm_queue(&mut self) {
+        self.queue_ack = self.queue.as_ref().map(|session| Arc::new(session.clone()));
+    }
+
+    fn queue_prepared(&self, selection: Selection) -> Result<Prepared, String> {
+        let path = self
+            .queue
+            .as_ref()
+            .and_then(|queue| queue.path(selection))
+            .ok_or("This occurrence no longer belongs to the local queue.")?;
+        let mut prepared = prepare(path.to_owned())?;
+        prepared.info.occurrence = Some(selection);
+        Ok(prepared)
+    }
+
+    fn apply_queue_plan(&mut self) {
+        self.cancel_blend(false);
+        self.prepared = None;
+        self.queue_plan = None;
+        self.queue_candidates.clear();
+        self.skipped = false;
+        self.fade_for = Duration::ZERO;
+        let Some(queue) = self.queue.as_ref() else {
+            return;
+        };
+        self.fade_for = Duration::from_secs(u64::from(self.queue_modes.crossfade_seconds.min(12)));
+        match self.queue_modes.repeat {
+            QueueRepeat::One => {
+                self.queue_candidates.extend(queue.current());
+                self.fade_for = Duration::ZERO; // no self-mix
+            }
+            QueueRepeat::Off if !self.queue_modes.autoplay => self.fade_for = Duration::ZERO,
+            QueueRepeat::All | QueueRepeat::Off => {
+                let plan = queue.plan(
+                    Direction::Next,
+                    self.queue_modes.repeat == QueueRepeat::All,
+                    self.queue_modes.repeat == QueueRepeat::All,
+                );
+                self.queue_candidates
+                    .extend(plan.candidates().iter().copied());
+                self.queue_plan = Some(plan);
+            }
+        }
+        if !self.fade_for.is_zero() && self.snap.playing {
+            self.prefetch();
+        }
+    }
+
+    fn queue_settings(&mut self, revision: u64, shuffle: bool, modes: QueueModes) {
+        if self.revision != revision {
+            return;
+        }
+        let Some(queue) = self.queue.as_mut() else {
+            return;
+        };
+        let changed = queue.set_shuffle(shuffle);
+        if changed {
+            self.confirm_queue();
+        }
+        if changed || modes != self.queue_modes {
+            self.queue_modes = modes;
+            self.apply_queue_plan();
+        }
+    }
+
+    fn start_queue(
+        &mut self,
+        revision: u64,
+        queue: QueueSession,
+        paused: bool,
+        modes: QueueModes,
+        use_saved_position: bool,
+        eq: &EqControl,
+    ) {
+        self.stop();
+        self.revision = revision;
+        let plan = queue.start_plan();
+        let restore = queue.current();
+        let restore_position = if use_saved_position {
+            Duration::from_millis(u64::from(queue.position_ms()))
+        } else {
+            Duration::ZERO
+        };
+        self.snap = plan
+            .candidates()
+            .first()
+            .and_then(|selection| queue.path(*selection))
+            .map(|path| initial_snapshot(path.to_owned()))
+            .unwrap_or_default();
+        self.queue = Some(queue);
+        self.queue_modes = modes;
+        // Do not acknowledge an unplayed/synthetic occurrence until decoding
+        // and output creation have succeeded.
+        let mut failure = None;
+        for &selection in plan.candidates() {
+            let mut prepared = match self.queue_prepared(selection) {
+                Ok(prepared) => prepared,
+                Err(error) => {
+                    failure = Some(error);
+                    continue;
+                }
+            };
+            let mut restore_error = None;
+            if restore == Some(selection) && !restore_position.is_zero() {
+                let target = prepared.info.duration.map_or(restore_position, |end| {
+                    restore_position.min(end.saturating_sub(Duration::from_millis(1)))
+                });
+                match prepared.source.try_seek(target) {
+                    Ok(()) => prepared.offset = target,
+                    Err(_) => {
+                        match self.queue_prepared(selection) {
+                            Ok(fresh) => {
+                                prepared = fresh;
+                                restore_error = Some("Couldn’t restore the saved position; the file is at its start.".into());
+                            }
+                            Err(error) => {
+                                failure = Some(error);
+                                continue;
+                            }
+                        }
+                    }
+                }
+            }
+            match self.deck(prepared, eq, 1.) {
+                Ok(deck) => {
+                    if self.commit_queue(Some(&plan), selection) {
+                        self.activate(deck, 0, !paused);
+                        self.snap.error = restore_error;
+                        #[cfg(target_os = "android")]
+                        if paused {
+                            self.pause_new_android_queue_device();
+                        }
+                        self.apply_queue_plan();
+                        return;
+                    }
+                    failure = Some("The saved local queue changed before playback.".into());
+                    break;
+                }
+                Err(error) => {
+                    failure = Some(error);
+                    break;
+                }
+            }
+        }
+        self.snap.error =
+            failure.or_else(|| Some("No readable file remains in this local queue.".into()));
+        self.confirm_queue(); // retain the pre-existing order for repair or manual navigation
+        self.stream = None;
+    }
+
+    #[cfg(target_os = "android")]
+    fn pause_new_android_queue_device(&mut self) {
+        if self
+            .stream
+            .as_ref()
+            .is_some_and(|stream| !stream.running(false))
+        {
+            self.stop();
+            self.snap.error = Some("Android audio output could not change state.".into());
+        }
+    }
+
+    fn commit_queue(&mut self, plan: Option<&Plan>, selection: Selection) -> bool {
+        let Some(queue) = self.queue.as_mut() else {
+            return false;
+        };
+        let valid = match plan {
+            Some(plan) => queue.commit(plan, selection),
+            None => queue.current() == Some(selection),
+        };
+        if valid {
+            self.confirm_queue();
+        }
+        valid
+    }
+
+    fn queue_move(&mut self, revision: u64, direction: Direction, eq: &EqControl) {
+        if self.revision != revision {
+            return;
+        }
+        let Some(queue) = self.queue.as_ref() else {
+            return;
+        };
+        let plan = queue.plan(
+            direction,
+            self.queue_modes.repeat == QueueRepeat::All,
+            false,
+        );
+        let mut failed = false;
+        for &selection in plan.candidates() {
+            let prepared = match self.queue_prepared(selection) {
+                Ok(prepared) => prepared,
+                Err(_) => {
+                    failed = true;
+                    continue;
+                }
+            };
+            #[cfg(target_os = "android")]
+            let new_device = self.stream.is_none();
+            match self.deck(prepared, eq, 1.) {
+                Ok(deck) => {
+                    let play = self.snap.playing;
+                    if self.commit_queue(Some(&plan), selection) {
+                        self.activate(deck, self.snap.sequence.wrapping_add(1), play);
+                        #[cfg(target_os = "android")]
+                        if !play && new_device {
+                            self.pause_new_android_queue_device();
+                        }
+                        self.apply_queue_plan();
+                    }
+                    return;
+                }
+                Err(error) => {
+                    self.snap.error = Some(error);
+                    return;
+                }
+            }
+        }
+        if failed {
+            self.snap.error = Some("No readable file remains in that queue direction.".into());
+        }
+    }
+
     fn prefetch(&mut self) {
         if self.prepared.is_some() {
+            return;
+        }
+        if self.queue.is_some() {
+            while let Some(selection) = self.queue_candidates.pop_front() {
+                match self.queue_prepared(selection) {
+                    Ok(prepared) => {
+                        self.prepared = Some(prepared);
+                        break;
+                    }
+                    Err(_) => self.skipped = true,
+                }
+            }
             return;
         }
         while let Some(path) = self.queued.pop_front() {
@@ -498,13 +949,17 @@ impl Engine {
         self.prefetch();
         if let Some(p) = self.prepared.take() {
             #[cfg(target_os = "android")]
-            if self.queued.is_empty() { self.queued.extend(self.loop_order.iter().cloned()); }
+            if self.queued.is_empty() {
+                self.queued.extend(self.loop_order.iter().cloned());
+            }
             match self.deck(p, eq, 1.) {
                 Ok(deck) => {
                     // Remaining planned candidates provide a fallback if tiny clips complete before
                     // the UI has delivered the next generation's order.
-                    self.activate(deck, self.snap.sequence.wrapping_add(1));
-                    return;
+                    if self.promote(deck) {
+                        return;
+                    }
+                    self.snap.error = Some("The next local occurrence is no longer valid.".into());
                 }
                 Err(e) => self.snap.error = Some(e),
             }
@@ -515,6 +970,21 @@ impl Engine {
         self.stream = None;
     }
 
+    /// The same final promotion is used by both EOF and a completed blend.
+    fn promote(&mut self, deck: Deck) -> bool {
+        if let Some(selection) = deck.info.occurrence {
+            let plan = self.queue_plan.take();
+            if !self.commit_queue(plan.as_ref(), selection) {
+                return false;
+            }
+        }
+        self.activate(deck, self.snap.sequence.wrapping_add(1), true);
+        if self.queue.is_some() {
+            self.apply_queue_plan();
+        }
+        true
+    }
+
     fn set_playing(&mut self, play: bool, eq: &EqControl) {
         if play == self.snap.playing {
             return;
@@ -523,7 +993,11 @@ impl Engine {
         self.snap.error = None;
         #[cfg(target_os = "android")]
         if self.stream.is_some() {
-            if !self.stream.as_ref().is_none_or(|stream| stream.running(play)) {
+            if !self
+                .stream
+                .as_ref()
+                .is_none_or(|stream| stream.running(play))
+            {
                 self.stop();
                 self.snap.error = Some("Android audio output could not change state.".into());
                 return;
@@ -535,7 +1009,7 @@ impl Engine {
             }
         }
         if let Some(deck) = &self.active {
-            self.snap.position = deck.sink.get_pos();
+            self.snap.position = deck.position();
             if play {
                 deck.sink.play();
                 if let Some(blend) = &self.blend {
@@ -548,10 +1022,18 @@ impl Engine {
                 }
             }
             self.snap.playing = play;
+            if play && self.queue.is_some() && !self.fade_for.is_zero() {
+                self.prefetch();
+            }
+        } else if play && self.queue.is_some() {
+            let session = self.queue.take().expect("queue");
+            let sequence = self.snap.sequence.wrapping_add(1);
+            self.start_queue(self.revision, session, false, self.queue_modes, false, eq);
+            self.snap.sequence = sequence;
         } else if play && let Some(path) = self.snap.path.clone() {
             self.snap.position = Duration::ZERO;
             match prepare(path).and_then(|p| self.deck(p, eq, 1.)) {
-                Ok(deck) => self.activate(deck, self.snap.sequence.wrapping_add(1)),
+                Ok(deck) => self.activate(deck, self.snap.sequence.wrapping_add(1), true),
                 Err(e) => self.snap.error = Some(e),
             }
         }
@@ -562,7 +1044,7 @@ impl Engine {
             return;
         }
         self.cancel_blend(true);
-        let deck = self.active.as_ref().expect("active file");
+        let deck = self.active.as_mut().expect("active file");
         let target = self.snap.duration.map_or(position, |end| {
             position.min(end.saturating_sub(Duration::from_millis(1)))
         });
@@ -575,6 +1057,7 @@ impl Engine {
         if let Err(e) = deck.sink.try_seek(target) {
             self.snap.error = Some(format!("Couldn’t seek this file: {e}"));
         } else {
+            deck.offset = Duration::ZERO; // Sink::try_seek now provides the absolute clock.
             self.snap.position = target;
             // Scrubbing right into a transition should first play the chosen ending by itself.
             self.suppress_fade = self
@@ -587,12 +1070,17 @@ impl Engine {
 
     fn stop(&mut self) {
         #[cfg(target_os = "android")]
-        { self.deferred_seek = None; self.loop_order.clear(); }
+        {
+            self.deferred_seek = None;
+            self.loop_order.clear();
+        }
         self.active = None;
         self.cancel_blend(false);
         self.prepared = None;
         self.queued.clear();
+        self.clear_queue();
         self.stream = None;
+        self.snap.occurrence = None;
         self.snap.position = Duration::ZERO;
         self.snap.playing = false;
         self.snap.seekable = false;
@@ -605,7 +1093,7 @@ impl Engine {
             return;
         }
         let Some(current) = &self.active else { return };
-        let elapsed = current.sink.get_pos();
+        let elapsed = current.position();
         let ended = current.sink.empty();
         self.snap.position = self.snap.duration.map_or(elapsed, |end| elapsed.min(end));
 
@@ -622,9 +1110,16 @@ impl Engine {
                 if ended || t >= 1. {
                     let next = self.blend.take().expect("active crossfade").next;
                     #[cfg(target_os = "android")]
-                    if self.queued.is_empty() { self.queued.extend(self.loop_order.iter().cloned()); }
+                    if self.queued.is_empty() {
+                        self.queued.extend(self.loop_order.iter().cloned());
+                    }
                     next.sink.set_volume(1.);
-                    self.activate(next, self.snap.sequence.wrapping_add(1));
+                    if !self.promote(next) {
+                        self.snap.crossfading = false;
+                        if let Some(current) = &self.active {
+                            current.sink.set_volume(1.);
+                        }
+                    }
                 }
                 return;
             }
@@ -655,6 +1150,7 @@ impl Engine {
                 let prepared = self.prepared.take().expect("prefetched file");
                 match self.deck(prepared, eq, 0.) {
                     Ok(next) => {
+                        next.sink.play();
                         self.blend = Some(Blend {
                             next,
                             start: elapsed,
@@ -687,7 +1183,12 @@ fn fade_span(configured: Duration, outgoing: Duration, incoming: Duration) -> Du
 /// Back off the control worker between track boundaries. The OS audio callback, not
 /// this timeout, supplies PCM. Near a blend/end keep the envelope and handoff responsive.
 #[cfg(any(test, target_os = "android"))]
-fn android_audio_interval(remaining: Option<Duration>, fade: Duration, blending: bool, visible: bool) -> u64 {
+fn android_audio_interval(
+    remaining: Option<Duration>,
+    fade: Duration,
+    blending: bool,
+    visible: bool,
+) -> u64 {
     let boundary = remaining.map(|remaining| remaining.saturating_sub(fade).as_millis());
     if blending || boundary.is_some_and(|ms| ms <= 350) {
         16
@@ -700,8 +1201,8 @@ fn android_audio_interval(remaining: Option<Duration>, fade: Duration, blending:
 
 fn audio_worker(
     commands: Receiver<Command>,
-    #[cfg(not(target_os = "android"))] updates: Sender<(u64, AudioSnapshot)>,
-    #[cfg(target_os = "android")] updates: std::sync::Arc<std::sync::Mutex<Option<(u64, AudioSnapshot)>>>,
+    #[cfg(not(target_os = "android"))] updates: Sender<WorkerUpdate>,
+    #[cfg(target_os = "android")] updates: std::sync::Arc<std::sync::Mutex<Option<WorkerUpdate>>>,
     eq: EqControl,
     #[cfg(target_os = "android")] session: crate::android_playback::Session,
     #[cfg(target_os = "android")] wake: Option<rune::Waker>,
@@ -714,8 +1215,14 @@ fn audio_worker(
             let interval = if e.fade_for != Duration::ZERO { 12 } else { 70 };
             #[cfg(target_os = "android")]
             let interval = android_audio_interval(
-                e.snap.duration.map(|end| end.saturating_sub(e.snap.position)),
-                if e.suppress_fade || e.prepared.is_none() { Duration::ZERO } else { e.fade_for },
+                e.snap
+                    .duration
+                    .map(|end| end.saturating_sub(e.snap.position)),
+                if e.suppress_fade || e.prepared.is_none() {
+                    Duration::ZERO
+                } else {
+                    e.fade_for
+                },
                 e.snap.crossfading,
                 crate::android_playback::visible(),
             );
@@ -724,18 +1231,41 @@ fn audio_worker(
             commands.recv().map_err(|_| RecvTimeoutError::Disconnected)
         };
         #[cfg(target_os = "android")]
-        let explicit_seek = matches!(command, Ok(Command::Seek(..) | Command::SeekCurrent(..) | Command::SeekRelative(..)));
+        let explicit_seek = matches!(
+            command,
+            Ok(Command::Seek(..) | Command::SeekCurrent(..) | Command::SeekRelative(..))
+        );
         #[cfg(target_os = "android")]
         let command = match command {
             Ok(Command::Open(id, ref paths)) if !session.begin() => {
                 e.stop();
                 e.revision = id;
-                e.snap = paths.first().cloned().map(initial_snapshot).unwrap_or_default();
-                e.snap.error = Some("Open Sillypee and try again. Android did not grant audio focus.".into());
+                e.snap = paths
+                    .first()
+                    .cloned()
+                    .map(initial_snapshot)
+                    .unwrap_or_default();
+                e.snap.error =
+                    Some("Open Sillypee and try again. Android did not grant audio focus.".into());
+                Ok(Command::SetPlaying(false))
+            }
+            Ok(Command::OpenQueue(id, ref queue, false, _)) if !session.begin() => {
+                e.stop();
+                e.revision = id;
+                e.snap = queue
+                    .start_plan()
+                    .candidates()
+                    .first()
+                    .and_then(|selection| queue.path(*selection))
+                    .map(|path| initial_snapshot(path.to_owned()))
+                    .unwrap_or_default();
+                e.snap.error =
+                    Some("Open Sillypee and try again. Android did not grant audio focus.".into());
                 Ok(Command::SetPlaying(false))
             }
             Ok(Command::SetPlaying(true) | Command::Toggle)
-                if !e.snap.playing && e.snap.path.is_some() && !session.begin() => {
+                if !e.snap.playing && e.snap.path.is_some() && !session.begin() =>
+            {
                 e.snap.error = Some("Android did not grant audio focus.".into());
                 Ok(Command::SetPlaying(false))
             }
@@ -747,27 +1277,39 @@ fn audio_worker(
             #[cfg(target_os = "android")]
             Ok(Command::Label(id, title)) => {
                 if id == e.revision {
-                    let title: String = title.chars().filter(|c| !c.is_control()).take(120).collect();
+                    let title: String = title
+                        .chars()
+                        .filter(|c| !c.is_control())
+                        .take(120)
+                        .collect();
                     if !title.is_empty() {
                         e.snap.display_title = title.clone();
-                        if let Some(active) = &mut e.active { active.info.display_title = title; }
+                        if let Some(active) = &mut e.active {
+                            active.info.display_title = title;
+                        }
                     }
                 }
             }
             #[cfg(target_os = "android")]
             Ok(Command::SeekCurrent(target)) => e.seek(e.key(), target),
             Ok(Command::Open(id, paths)) => e.open(id, paths, &eq),
+            Ok(Command::OpenQueue(id, queue, paused, modes)) => {
+                e.start_queue(id, queue, paused, modes, true, &eq)
+            }
+            Ok(Command::QueueSettings(id, shuffle, modes)) => e.queue_settings(id, shuffle, modes),
+            Ok(Command::MoveQueue(id, direction)) => e.queue_move(id, direction, &eq),
+            Ok(Command::StopGeneration(id)) => {
+                e.stop();
+                e.revision = id;
+            }
             Ok(Command::Plan(plan)) => e.plan(plan, &eq),
             Ok(Command::Toggle) => e.set_playing(!e.snap.playing, &eq),
             Ok(Command::SetPlaying(play)) => e.set_playing(play, &eq),
+            #[cfg(target_os = "android")]
             Ok(Command::Stop) => e.stop(),
             Ok(Command::Seek(key, target)) => e.seek(key, target),
             Ok(Command::SeekRelative(key, delta)) => {
-                let current = e
-                    .active
-                    .as_ref()
-                    .map(|d| d.sink.get_pos())
-                    .unwrap_or_default();
+                let current = e.active.as_ref().map(Deck::position).unwrap_or_default();
                 let offset = Duration::from_millis(u64::from(delta.unsigned_abs()));
                 let target = if delta.is_negative() {
                     current.saturating_sub(offset)
@@ -784,23 +1326,40 @@ fn audio_worker(
             e.stop();
             e.snap.error = Some("Android audio output was disconnected.".into());
         }
-        let update = (e.revision, e.snap.clone());
-        if last_sent.as_ref() != Some(&update) {
+        let update = (e.revision, e.snap.clone(), e.queue_ack.clone());
+        if last_sent
+            .as_ref()
+            .is_none_or(|(revision, snapshot, queue): &WorkerUpdate| {
+                *revision != update.0 || snapshot != &update.1 || queue_changed(queue, &update.2)
+            })
+        {
             #[cfg(target_os = "android")]
             {
-                let transition = last_sent.as_ref().is_none_or(|(revision, prev): &(u64, AudioSnapshot)| {
-                    *revision != e.revision || prev.playing != e.snap.playing || prev.seekable != e.snap.seekable
-                        || prev.path != e.snap.path || prev.sequence != e.snap.sequence
-                        || prev.error != e.snap.error || prev.display_title != e.snap.display_title
-                });
+                let transition =
+                    last_sent
+                        .as_ref()
+                        .is_none_or(|(revision, prev, queue): &WorkerUpdate| {
+                            *revision != e.revision
+                                || prev.playing != e.snap.playing
+                                || prev.seekable != e.snap.seekable
+                                || prev.path != e.snap.path
+                                || prev.sequence != e.snap.sequence
+                                || prev.occurrence != e.snap.occurrence
+                                || queue_changed(queue, &update.2)
+                                || prev.error != e.snap.error
+                                || prev.display_title != e.snap.display_title
+                        });
                 session.sync(&e.snap, transition || explicit_seek);
                 // Conflate time updates: no queue growth while the window is suspended.
                 if transition || explicit_seek || crate::android_playback::visible() {
                     *updates.lock().unwrap() = Some(update.clone());
                 }
-                if (transition || explicit_seek) && crate::android_playback::visible()
-                    && let Some(wake) = &wake { wake(); }
-
+                if (transition || explicit_seek)
+                    && crate::android_playback::visible()
+                    && let Some(wake) = &wake
+                {
+                    wake();
+                }
             }
             last_sent = Some(update.clone());
             #[cfg(not(target_os = "android"))]
@@ -819,11 +1378,26 @@ mod tests {
     fn android_polls_less_offscreen_until_a_transition_nears() {
         let sec = Duration::from_secs;
         let ms = Duration::from_millis;
-        assert_eq!(android_audio_interval(Some(sec(90)), sec(5), false, false), 1000);
-        assert_eq!(android_audio_interval(Some(sec(90)), sec(5), false, true), 250);
-        assert_eq!(android_audio_interval(Some(ms(5_500)), sec(5), false, false), 180);
-        assert_eq!(android_audio_interval(Some(ms(5_100)), sec(5), false, false), 16);
-        assert_eq!(android_audio_interval(Some(sec(2)), sec(0), true, false), 16);
+        assert_eq!(
+            android_audio_interval(Some(sec(90)), sec(5), false, false),
+            1000
+        );
+        assert_eq!(
+            android_audio_interval(Some(sec(90)), sec(5), false, true),
+            250
+        );
+        assert_eq!(
+            android_audio_interval(Some(ms(5_500)), sec(5), false, false),
+            180
+        );
+        assert_eq!(
+            android_audio_interval(Some(ms(5_100)), sec(5), false, false),
+            16
+        );
+        assert_eq!(
+            android_audio_interval(Some(sec(2)), sec(0), true, false),
+            16
+        );
         assert_eq!(android_audio_interval(None, sec(0), false, false), 250);
     }
 
@@ -884,6 +1458,86 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires two distinct playable FLAC fixtures and a local audio device"]
+    fn worker_queue_restores_duplicate_paused_then_advances_without_ui_plans() {
+        let a = fs::canonicalize(std::env::var_os("RUNE_CROSSFADE_FIRST").unwrap()).unwrap();
+        let b = fs::canonicalize(std::env::var_os("RUNE_CROSSFADE_SECOND").unwrap()).unwrap();
+        let missing = a.with_file_name("missing-local-queue-fixture.flac");
+        let paths = vec![a.clone(), missing, b.clone(), a.clone()];
+        let profile = tempfile::tempdir().unwrap();
+        QueueSession::new(paths.clone(), Some(3), false, 11)
+            .unwrap()
+            .save_in(profile.path(), 150)
+            .unwrap();
+        let queue = QueueSession::load_in(profile.path(), |p| paths.iter().any(|entry| entry == p))
+            .unwrap()
+            .unwrap();
+        let mut player = LocalAudio::default();
+        player.open_queue(queue, true);
+        spin(&mut player, |s| !s.loading && s.seekable);
+        let s = player.snapshot();
+        assert!(!s.playing);
+        assert_eq!(s.position, Duration::from_millis(150));
+        assert_eq!(s.path.as_ref(), Some(&a));
+        assert_eq!(s.occurrence.unwrap().slot, 3);
+
+        assert!(player.queue_previous());
+        spin(&mut player, |s| s.occurrence.is_some_and(|o| o.slot == 2));
+        assert!(!player.snapshot().playing);
+        assert_eq!(player.snapshot().path.as_ref(), Some(&b));
+        assert!(player.queue_previous());
+        spin(&mut player, |s| s.occurrence.is_some_and(|o| o.slot == 0));
+        assert_eq!(player.snapshot().path.as_ref(), Some(&a));
+
+        player.play();
+        // No call to stage_next or any transport/UI policy. The worker skips
+        // the missing row, commits B, and later plays the second A occurrence.
+        spin(&mut player, |s| s.occurrence.is_some_and(|o| o.slot == 2));
+        spin(&mut player, |s| s.occurrence.is_some_and(|o| o.slot == 3));
+        assert_eq!(
+            player.queue_session().unwrap().current(),
+            player.snapshot().occurrence
+        );
+        player.stop();
+        spin(&mut player, |s| !s.playing && !s.seekable);
+        assert!(!player.queue_owned());
+        assert!(player.snapshot().occurrence.is_none());
+    }
+
+    #[test]
+    #[ignore = "requires two distinct playable FLAC fixtures and a local audio device"]
+    fn queue_crossfade_commits_one_occurrence_and_order_changes_do_not_resurrect_old_plans() {
+        let a = fs::canonicalize(std::env::var_os("RUNE_CROSSFADE_FIRST").unwrap()).unwrap();
+        let b = fs::canonicalize(std::env::var_os("RUNE_CROSSFADE_SECOND").unwrap()).unwrap();
+        let mut player = LocalAudio::default();
+        let queue = QueueSession::new(vec![a.clone(), b, a.clone()], Some(0), false, 2).unwrap();
+        player.open_queue_with_modes(
+            queue,
+            false,
+            QueueModes {
+                repeat: QueueRepeat::Off,
+                autoplay: true,
+                crossfade_seconds: 1,
+            },
+        );
+        spin(&mut player, |s| s.crossfading);
+        assert_eq!(player.snapshot().occurrence.unwrap().slot, 0); // incoming deck has not committed
+        spin(&mut player, |s| s.occurrence.is_some_and(|o| o.slot == 1));
+        assert_eq!(player.snapshot().sequence, 1);
+        player.set_queue_modes(true, QueueRepeat::One, true, 1);
+        spin(&mut player, |s| s.sequence >= 2);
+        assert_eq!(player.snapshot().occurrence.unwrap().slot, 1);
+        assert!(!player.snapshot().crossfading);
+        assert!(player.queue_session().unwrap().shuffle());
+        assert!(player.queue_next());
+        spin(&mut player, |s| s.occurrence.is_some_and(|o| o.slot != 1));
+        player.open(a);
+        spin(&mut player, |s| s.playing && s.occurrence.is_none());
+        assert!(!player.queue_owned());
+        assert!(!player.queue_next());
+    }
+
+    #[test]
     #[ignore = "requires two distinct long FLAC fixtures and a local audio device"]
     fn crossfade_overlaps_real_files_and_promotes_once() {
         let first = PathBuf::from(std::env::var_os("RUNE_CROSSFADE_FIRST").unwrap());
@@ -893,7 +1547,8 @@ mod tests {
         spin(&mut player, |snap| snap.playing);
         player.stage_next(
             vec![second.with_file_name("missing-file.flac"), second.clone()],
-            5, false,
+            5,
+            false,
         );
         spin(&mut player, |snap| snap.crossfading);
         player.pause();
@@ -923,7 +1578,8 @@ mod tests {
         spin(&mut player, |snap| snap.playing);
         player.stage_next(
             vec![second.with_file_name("missing-file.flac"), second.clone()],
-            0, false,
+            0,
+            false,
         );
         spin(&mut player, |snap| snap.sequence == 1 && snap.playing);
         assert_eq!(player.snapshot().path.as_ref(), Some(&second));

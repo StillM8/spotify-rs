@@ -113,6 +113,9 @@ Headless rendering needs a compatible GPU adapter; Linux software Vulkan also wo
 
 - In **Local audio**, drop MP3/FLAC files or paste a path and choose **Add to library**. The
   library remembers paths. It does not copy local files, and **Remove from list** never deletes audio.
+- **Shuffle Play** starts an on-device collection or local playlist. The ordinary Shuffle
+  toggle only changes upcoming entries. Playlist duplicates count as individual slots, and
+  the profile’s local queue restores paused on relaunch. See the [shared queue notes](docs/local-queue-integration.md).
 - In **Music sources**, enter your own [OpenSubsonic](https://opensubsonic.github.io/) server's
   HTTPS URL, such as a Navidrome instance. Use a server account or a revocable OpenSubsonic API
   key if your server supports its API-key extension. Passwords and keys are session-only.

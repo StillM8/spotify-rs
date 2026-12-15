@@ -30,12 +30,13 @@ See the [design notes](progressive-audio-design.md) and [PCM and socket acceptan
 
 ## 3. Shuffle that plays the whole queue
 
-The [queue-order prototype and wiring plan](local-queue-integration.md) are not in the live playback path yet.
+The [shared local queue](local-queue-integration.md) is in the playback worker. The code is shared by desktop and Android; native Linux testing does not replace an Android install and screen-off test.
 
 - [x] Verify the standalone planner (seven tests), including A/B/A, deterministic restart and repeat-all boundaries.
-- [ ] Wire the planner into live playback so every eligible occurrence plays once per shuffle cycle. Duplicate paths (A/B/A) are different slots; testing by unique filename is insufficient.
-- [ ] Exercise manual next/previous, repeat off/one/all, failed files and automatic transitions. Repeat All rebuilds the cycle without immediately replaying its terminal occurrence when another is available.
-- [ ] Restore two queues independently after relaunch and restore the second A by occurrence. Keep provider queues separate. Match worker promotion and audible playback to the planned occurrence before declaring the integration ready.
+- [x] One-tap Shuffle Play and a live repeat-off shuffle round played each eligible slot once, even with A/B/A duplicates. The actual queue advanced with Catalog open and the queue panel closed.
+- [x] Verified that the idle toggle stays silent and a playing toggle preserves the active slot and continuous PCM. Worker tests separately exercise Previous, failed-file fallback, repeat, crossfade and stale plan invalidation.
+- [x] Restore the second A, paused at the saved position, across profile isolation and a fresh relaunch. Play resumes from that occurrence. Home-server and Spotify queues are not imported into this local feature.
+- [ ] Verify the actual shared-worker build on Android with screen off and a native media session, and qualify desktop output separately beyond Linux.
 
 ## 4. Official Spotify controls, independent of Sillypee's audio engine
 

@@ -82,6 +82,11 @@ pub struct State {
     pub repeat: RepeatMode,
     pub last_uri: Option<String>,
     pub local_audio: crate::local_audio::LocalAudio,
+    pub(crate) local_playlists: crate::local_playlists::LocalPlaylists,
+    pub(crate) local_playlist_selected: Option<String>,
+    pub(crate) local_playlist_name: TextEdit,
+    pub(crate) queue_panel_open: bool,
+    pub(crate) queue_checkpoint: crate::queue_runtime::Checkpoint,
     pub local_covers: crate::local_cover::LocalCovers,
     pub local_path: TextEdit,
     pub library: crate::library::LocalLibrary,
@@ -161,6 +166,11 @@ impl State {
             repeat: RepeatMode::Off,
             last_uri: None,
             local_audio: crate::local_audio::LocalAudio::default(),
+            local_playlists: crate::local_playlists::LocalPlaylists::transient(),
+            local_playlist_selected: None,
+            local_playlist_name: TextEdit::new(""),
+            queue_panel_open: false,
+            queue_checkpoint: Default::default(),
             local_covers: Default::default(),
             local_path: TextEdit::new(""),
             library: crate::library::LocalLibrary::transient(),
@@ -272,7 +282,10 @@ impl State {
 
     pub fn remove_local(&mut self, path: &std::path::Path) {
         self.library_status = match self.library.remove(path) {
-            Ok(true) => "Removed from the library. The audio file is still on disk.".into(),
+            Ok(true) => match self.local_playlists.reconcile(&self.library) {
+                Ok(_) => "Removed from the library. The audio file is still on disk.".into(),
+                Err(error) => format!("Removed the library entry, but couldn't update playlists: {error}"),
+            },
             Ok(false) => "That file is not in your library.".into(),
             Err(e) => e,
         };
@@ -345,6 +358,9 @@ impl State {
     }
 
     fn play_local_inner(&mut self, path: std::path::PathBuf, look_for_cover: bool) {
+        self.drop_queued_restore();
+        self.checkpoint_local_queue(true);
+        self.queue_panel_open = false;
         if look_for_cover {
             self.cancel_server_playback();
             self.local_covers.request(&path);
@@ -538,8 +554,11 @@ impl State {
     }
 
     pub fn open(&mut self, uri: String) {
+        self.drop_queued_restore();
         self.library_drawer_open = false;
         self.cancel_server_playback();
+        self.checkpoint_local_queue(true);
+        self.queue_panel_open = false;
         self.local_audio.stop();
         self.transport.use_spotify();
         self.last_uri = Some(uri);
@@ -569,6 +588,9 @@ impl State {
         let uri = item.uri.clone();
         if self.premium && !self.demo {
             let uris = list.iter().map(|t| t.uri.clone()).collect();
+            self.drop_queued_restore();
+            self.checkpoint_local_queue(true);
+            self.queue_panel_open = false;
             self.cancel_server_playback();
             self.local_audio.stop();
             self.transport.use_spotify();
@@ -585,6 +607,9 @@ impl State {
     pub fn play_context(&mut self, uri: String) {
         self.library_drawer_open = false;
         if self.premium && !self.demo {
+            self.drop_queued_restore();
+            self.checkpoint_local_queue(true);
+            self.queue_panel_open = false;
             self.cancel_server_playback();
             self.local_audio.stop();
             self.transport.use_spotify();

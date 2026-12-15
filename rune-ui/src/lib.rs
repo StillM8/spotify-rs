@@ -17,6 +17,7 @@ mod library_rail;
 mod listening;
 mod local_audio;
 mod local_cover;
+mod local_playlists;
 mod model;
 mod motion;
 mod navigation;
@@ -35,8 +36,10 @@ mod progressive_http;
 mod progressive_pcm;
 #[cfg(not(target_os = "android"))]
 mod progressive_output;
-#[cfg(test)]
 mod queue_order;
+mod queue_session;
+mod queue_runtime;
+mod queue_view;
 mod row_actions;
 mod search_view;
 mod server;
@@ -88,7 +91,7 @@ pub fn start() {
             }
         }),
         poll: Some(|s, now, tx: &mut Tx| {
-            let mut changed = s.receive() | s.local_audio.poll() | s.poll_source() | s.poll_open_music() | s.spotify_shelf.poll();
+            let mut changed = s.restore_queued_if_ready() | s.receive() | s.local_audio.poll() | s.poll_source() | s.poll_open_music() | s.spotify_shelf.poll();
             if s.open_music_import.is_some() {
                 tx.wake_after(Duration::from_millis(100));
             }
@@ -100,6 +103,7 @@ pub fn start() {
                 }
             }
             changed |= s.poll_transport();
+            changed |= s.checkpoint_local_queue(false);
             #[cfg(not(target_os = "android"))]
             {
                 changed |= s.poll_server_stream();
@@ -318,6 +322,10 @@ fn window_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
         }
         if s.shortcuts_open {
             s.shortcuts_open = false;
+            return true;
+        }
+        if s.queue_panel_open {
+            s.queue_panel_open = false;
             return true;
         }
         if s.island_open {

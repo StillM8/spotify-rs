@@ -118,6 +118,10 @@ impl State {
                 Ok(library) => self.library = library,
                 Err(error) => self.library_status = error,
             }
+            match crate::local_playlists::LocalPlaylists::load_in(&root, &self.library) {
+                Ok(playlists) => self.local_playlists = playlists,
+                Err(error) => self.library_status = error,
+            }
             match crate::library_rail::LibraryRail::load_in(&root) {
                 Ok(rail) => self.library_rail = rail,
                 Err(err) => self.library_status = err,
@@ -130,6 +134,7 @@ impl State {
         self.proxy_draft = TextEdit::new(self.preferences.proxy_url.as_deref().unwrap_or_default());
         self.profile_panel.rename_name = TextEdit::new(&self.profiles.active().name);
         self.apply_preferences();
+        self.restore_local_queue();
     }
 
     fn quality(&self) -> SpotifyQuality {
@@ -207,6 +212,7 @@ impl State {
                 .set_local_shuffle(self.preferences.shuffle_on_library);
             self.applied_shuffle = Some(self.preferences.shuffle_on_library);
         }
+        self.sync_local_queue_modes();
         let was_connected = self.source.connected;
         self.source.set_https_proxy(self.preferences.proxy_url.as_deref());
         if was_connected && !self.source.connected {
@@ -246,6 +252,9 @@ impl State {
         if previous == id {
             return;
         }
+        // A first save may allocate its writer here. Bind it to the old
+        // profile before changing which profile supplies the storage path.
+        self.checkpoint_local_queue(true);
         if let Err(err) = self.profiles.select(id) {
             self.profile_panel.message = err;
             return;
