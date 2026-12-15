@@ -324,11 +324,11 @@ pub fn render(s: &State, cx: &mut Cx<State>) -> El {
     }
     if phone_tabs {
         if show_player {
-            page = page.child(el().h(64.).shrink_by(0.));
+            page = page.child(el().h(if info.source == "server" { 101. } else { 64. }).shrink_by(0.));
         }
         page = page.child(nav::phone_tabs(s));
     } else if show_player {
-        page = page.pb(if compact { 96. } else { 102. });
+        page = page.pb(if info.source == "server" { 116. } else if compact { 96. } else { 102. });
     }
     let page = overlays(s, &info, page, width, height, inset, reduce_glass, docked, show_player, phone_tabs);
     #[cfg(target_os = "android")]
@@ -574,7 +574,7 @@ fn content(s: &State, compact: bool, phone: bool, width: f32, height: f32, hover
                     |s| {
                         if s.premium && !s.liked.is_empty() {
                             s.local_audio.stop();
-                            s.source.cancel_playback();
+                            s.cancel_server_playback();
                             s.transport.use_spotify();
                             s.send(Cmd::PlayUris {
                                 uris: s.liked.iter().map(|t| t.uri.clone()).collect(),
@@ -1098,17 +1098,21 @@ fn overlays(
                 false
             });
     if show_player {
-        let w = (if s.island_open { 536_f32 } else { 464. }).min(width - if phone_tabs { inset * 2. } else { 32. });
-        let h = if s.island_open {
-            if info.source == "spotify" { 216. } else { 176. }
-        } else {
-            68.
-        };
         let base = if phone_tabs { inset + crate::navigation::PHONE_TABS_HEIGHT + 7. } else { 17. };
+        let stream = s.server_stream_ui();
+        let (w, h, player) = if let Some(stream) = stream {
+            let w = (width - 2. * inset).max(1.);
+            (w, 100., streaming_player(info, stream, w))
+        } else {
+            let w = (if s.island_open { 536_f32 } else { 464. })
+                .min(width - if phone_tabs { inset * 2. } else { 32. });
+            let h = if s.island_open {
+                if info.source == "spotify" { 216. } else { 176. }
+            } else { 68. };
+            (w, h, orbit_island(s, info, w, h, solid))
+        };
         root = root.child(
-            orbit_island(s, info, w, h, solid)
-                .absolute((width - w) * 0.5, (height - h - base).max(0.))
-                .raise(),
+            player.absolute((width - w) * 0.5, (height - h - base).max(0.)).raise(),
         );
     }
     if !docked {
@@ -1122,6 +1126,62 @@ fn overlays(
         );
     }
     root
+}
+
+fn streaming_player(info: &TransportInfo, ui: crate::server_session::StreamUi<'_>, width: f32) -> El {
+    use crate::server_session::Phase;
+    let mut top = row().w_full().gap(7.).center_y()
+        .child(artwork(36., ink(ui.id)))
+        .child(col().grow(1.).min_w(0.).gap(2.)
+            .child(label(&info.title, 14., 730., PRIMARY).truncate_fade())
+            .child(label(&info.subtitle, 11., 530., MUTED).truncate_fade()));
+    match ui.phase {
+        Phase::Starting => {
+            top = top.child(button("stream-cancel", "Cancel", false, |s| {
+                s.apply_transport(Playback::Stop);
+            }).h(44.));
+        }
+        Phase::Failed => {
+            top = top.child(button("stream-retry", "Retry from start", true, State::retry_server_stream).h(44.));
+        }
+        phase => {
+            if matches!(phase, Phase::Playing | Phase::Paused) {
+                top = top.child(orbit_action("stream-toggle",
+                    if info.playing { "Pause" } else { "Play" },
+                    if info.playing { "pause" } else { "play" },
+                    true, true, Playback::Toggle).size(44., 44.));
+            }
+            top = top.child(orbit_action("stream-stop", "Stop home-server playback", "stop",
+                true, false, Playback::Stop).size(44., 44.));
+        }
+    }
+    let mut status = row().w_full().gap(6.).center_y()
+        .child(orbit_icon(if info.playing { "bars" } else if ui.phase == Phase::Paused { "pause" } else { "details" }, ACCENT))
+        .child(label(ui.phase.label(), 12., 670., ACCENT).key("stream-phase").grow(1.).min_w(0.).truncate_fade());
+    let elapsed = duration(info.position_ms);
+    let time = if let Some(total) = ui.duration_ms {
+        format!("{elapsed} / {}", duration(total))
+    } else {
+        elapsed
+    };
+    status = status.child(label(time, 11., 590., MUTED).key("stream-elapsed"));
+    let detail = if let Some(error) = ui.error {
+        label(error, 11., 520., MUTED).w_full().max_lines(1).truncate_fade()
+    } else {
+        let rail = (width - 24.).max(1.);
+        let progress = ui.duration_ms.filter(|d| *d > 0).map_or(0., |d| {
+            (info.position_ms as f32 / d as f32).clamp(0., 1.)
+        });
+        let track = el().w_full().h(3.).radius(2.).fill(c(LINE));
+        if progress > 0. {
+            track.child(el().w(rail * progress).h(3.).radius(2.).fill(c(ACCENT)).absolute(0., 0.))
+        } else {
+            track
+        }
+    };
+    col().key("stream-player").w(width).h(100.).padding(11.).gap(5.)
+        .center_y().radius(15.).fill(c(CARD)).border(1., c(LINE))
+        .child(top).child(status).child(detail)
 }
 
 fn orbit_island(s: &State, info: &TransportInfo, width: f32, height: f32, solid: bool) -> El {
@@ -2041,7 +2101,7 @@ fn sources_view(s: &State, compact: bool, hover_reveal: bool) -> El {
                         s.source.search()
                     }))
                     .child(button("source-disconnect", "Disconnect", false, |s| {
-                        s.source.disconnect()
+                        s.disconnect_server()
                     })),
             );
     } else {
@@ -2171,7 +2231,8 @@ pub(crate) fn server_tracks(s: &State, tracks: &[crate::server::Track], hover_re
     let mut page = col().w_full().gap(6.);
     let info = s.transport_info();
     let audio = s.local_audio.snapshot();
-    if source.is_buffering() {
+    let stream = s.server_stream_ui();
+    if source.is_buffering() && stream.is_none() {
         page = page.child(
             row()
                 .w_full()
@@ -2179,7 +2240,7 @@ pub(crate) fn server_tracks(s: &State, tracks: &[crate::server::Track], hover_re
                 .center_y()
                 .child(label("Buffering from your server…", 12., 540., MUTED).grow(1.).wrap())
                 .child(button("source-cancel-play", "Cancel", false, |s| {
-                    s.source.cancel_playback();
+                    s.cancel_server_playback();
                 })),
         );
     }
@@ -2230,28 +2291,34 @@ pub(crate) fn server_tracks(s: &State, tracks: &[crate::server::Track], hover_re
     }
     for (i, track) in tracks.iter().enumerate() {
         let id = format!("server-{}", track.id());
-        let current = from_server
+        use crate::server_session::Phase;
+        let stream_phase = stream.as_ref().filter(|stream| stream.id == track.id()).map(|stream| stream.phase);
+        let current = stream_phase.is_some() || (from_server
             && source.current_track.as_deref() == Some(track.id())
-            && (audible || audio.loading);
-        let playing = current && info.playing;
+            && (audible || audio.loading));
+        let playing = current && (info.playing || stream_phase == Some(Phase::Buffering));
         let symbol = if playing { "pause" } else { "play" };
         let verb = if playing {
             "Pause"
-        } else if current {
+        } else if current && stream_phase != Some(Phase::Failed) {
             "Resume"
         } else {
             "Play"
         };
-        let enabled = (current && !audio.loading)
-            || (!current && (!source.busy || source.is_buffering()));
+        let toggle_current = current && stream_phase != Some(Phase::Failed);
+        let enabled = match stream_phase {
+            Some(Phase::Starting) => false,
+            Some(Phase::Failed) => !source.busy,
+            _ => (toggle_current && !audio.loading) || (!current && (!source.busy || source.is_buffering())),
+        };
         let downloading = source.connected && !source.busy;
         let target = track.clone();
         let download = track.clone();
         let play = move |s: &mut State| {
-            if current {
+            if toggle_current {
                 s.apply_transport(Playback::Toggle);
             } else {
-                s.source.request(target.clone(), false);
+                s.play_server_track(target.clone());
             }
         };
         let save = move |s: &mut State| s.source.request(download.clone(), true);
@@ -2303,7 +2370,15 @@ pub(crate) fn server_tracks(s: &State, tracks: &[crate::server::Track], hover_re
                                     &track.artist
                                 },
                                 track.suffix.to_ascii_uppercase(),
-                                if playing {
+                                if let Some(phase) = stream_phase {
+                                    match phase {
+                                        Phase::Starting => " · Starting…",
+                                        Phase::Playing => " · Streaming",
+                                        Phase::Buffering => " · Buffering…",
+                                        Phase::Paused => " · Paused",
+                                        Phase::Failed => " · Interrupted",
+                                    }
+                                } else if playing {
                                     " · Playing"
                                 } else if current && audio.loading {
                                     " · Opening"

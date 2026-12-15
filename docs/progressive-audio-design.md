@@ -1,6 +1,6 @@
 # Progressive OpenSubsonic: implementation notes
 
-The existing request downloads the full response to a private temporary file before starting Sillypee's decoder. The 90-second total deadline and 128 MiB track limit were designed for that path. Improving cancellation does not make it a streaming decoder. The explicit **Download** path stays separate from Play.
+The desktop FLAC path requests raw FLAC and feeds decoded frames to CPAL without waiting for the full response. MP3 and Android still use the private buffered-file path and its 90-second total deadline. The explicit **Download** path is separate from Play and does not share its cancellation guard.
 
 ## First incremental playback milestone
 
@@ -18,30 +18,25 @@ Treat raw and transcoded URIs as separate representations. A server accepting or
 
 Run the [controlled fixture gate](../qa/streaming/README.md) first and pin real Navidrome/gonic checks separately. Record real TCP closure, not simply a dropped local reply. Tests of a standalone decoder demonstrate only that the fixture is sound. Schedule Android screen-off, audio focus, process lifecycle, weak-network and battery measurements after desktop playback passes; do not infer them from a responsive desktop layout.
 
-## Experimental foundation (not part of the player)
+## Network and decoder fixture checks
 
-The test build includes a bounded encoded HTTP pipe, a raw FLAC decoder worker entry
-point, and a safe single-producer/single-consumer PCM ring. These components are
-not connected to the user interface or device playback. The loopback integration
-test makes the server send a partial FLAC response, decodes it through these
-components, and detects the expected tone in the PCM ring before the server could
-complete the response. The separate tests distinguish a body stall from EOF and
-verify cancellation while an HTTP/1.1 connection is still open.
+The decoder integration test sends a partial FLAC response through the HTTP,
+decoder and PCM-ring components and detects a known tone before response
+completion. Separate tests distinguish a body stall from EOF and verify
+cancellation on a live HTTP/1.1 socket. These checks do not exercise the device.
 
 ```sh
 ffmpeg -nostdin -f lavfi -i 'sine=f=440:r=44100:d=25' -c:a flac /tmp/rune-marker.flac
 RUNE_PROGRESSIVE_FLAC=/tmp/rune-marker.flac cargo test --locked -p spotify-rune --lib progressive -- --include-ignored --skip decoder_receives_late_marker_without_a_total_request_deadline
 ```
 
-The next gate is a Linux output callback that drains real, device-format frames
-without network or decoder waits. No audio device interaction occurs in the test
-above. For the streaming deck, count consumed whole frames instead of Rodio Sink
-position, output silence on underflow without advancing the clock, and expose
-buffering independently from seekability. End only after verified completion and
-drain. A unique playback generation owns the encoded request, decoder and output;
-stop/replacement must invalidate immediately and release off the callback. Leave
-local crossfade, all downloads, and Android’s existing device path unchanged
-until their own integration tests pass.
+The desktop deck counts consumer frames, outputs silence on underrun without
+advancing the track clock, and distinguishes a terminal failure from a pause or
+temporary buffer stall. It requires mono/stereo FLAC and an output device that
+accepts the file's rate; it does not advertise bit-perfect or local crossfade/EQ
+processing for streamed audio. Stop invalidates the current callback and
+HTTP owner; a host may still have its last already-submitted audio buffer.
+Seek, automatic resume and MP3 progressive decode are separate work.
 
 The opt-in long test runs the Rust decoder against the synthetic throttled
 loopback source. It checks 440 Hz early and 1320 Hz after 92 actual seconds,

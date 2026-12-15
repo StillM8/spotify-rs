@@ -48,6 +48,8 @@ pub struct State {
     pub row_menu: Option<String>,
     pub control_api: Option<crate::control_api::ControlApi>,
     pub server_track_label: Option<(String, String)>,
+    #[cfg(not(target_os = "android"))]
+    pub(crate) server_stream: Option<crate::server_session::Session>,
     pub discovery: crate::discovery::Discovery,
     pub page: Page,
     pub account: Option<String>,
@@ -125,6 +127,8 @@ impl State {
             row_menu: None,
             control_api: None,
             server_track_label: None,
+            #[cfg(not(target_os = "android"))]
+            server_stream: None,
             discovery: Default::default(),
             page: Page::Home,
             account: None,
@@ -187,7 +191,7 @@ impl State {
         }
         serde_json::json!({
             "version": 1,
-            "source": info.source,
+            "source": if info.source == "server" { "local" } else { info.source },
             "title": info.title.chars().take(320).collect::<String>(),
             "subtitle": info.subtitle.chars().take(320).collect::<String>(),
             "playing": info.playing,
@@ -309,6 +313,8 @@ impl State {
                 self.server_track_label = Some((track.title, track.artist));
                 self.source.status.clear();
             }
+            #[cfg(not(target_os = "android"))]
+            Ok(Reply::Stream(stream, track)) => self.accept_server_stream(stream, track),
             Ok(Reply::Audio(file, true, _)) => match crate::server::keep_download(file) {
                 Ok(path) => {
                     self.profile_downloads_bytes = self.source.downloads_bytes();
@@ -318,7 +324,11 @@ impl State {
                 }
                 Err(error) => self.source.report_error(error),
             },
-            Err(error) => self.source.status = error,
+            Err(error) => {
+                #[cfg(not(target_os = "android"))]
+                self.server_stream_start_failed();
+                self.source.status = error;
+            }
         }
         true
     }
@@ -336,7 +346,7 @@ impl State {
 
     fn play_local_inner(&mut self, path: std::path::PathBuf, look_for_cover: bool) {
         if look_for_cover {
-            self.source.cancel_playback();
+            self.cancel_server_playback();
             self.local_covers.request(&path);
         }
         if self.premium && self.playback.as_ref().is_some_and(|v| v.is_playing) {
@@ -529,7 +539,7 @@ impl State {
 
     pub fn open(&mut self, uri: String) {
         self.library_drawer_open = false;
-        self.source.cancel_playback();
+        self.cancel_server_playback();
         self.local_audio.stop();
         self.transport.use_spotify();
         self.last_uri = Some(uri);
@@ -558,10 +568,10 @@ impl State {
         };
         let uri = item.uri.clone();
         if self.premium && !self.demo {
-            self.source.cancel_playback();
+            let uris = list.iter().map(|t| t.uri.clone()).collect();
+            self.cancel_server_playback();
             self.local_audio.stop();
             self.transport.use_spotify();
-            let uris = list.iter().map(|t| t.uri.clone()).collect();
             self.last_uri = Some(uri.clone());
             self.send(Cmd::PlayUris {
                 uris,
@@ -575,7 +585,7 @@ impl State {
     pub fn play_context(&mut self, uri: String) {
         self.library_drawer_open = false;
         if self.premium && !self.demo {
-            self.source.cancel_playback();
+            self.cancel_server_playback();
             self.local_audio.stop();
             self.transport.use_spotify();
             self.last_uri = Some(uri.clone());

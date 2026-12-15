@@ -117,8 +117,12 @@ Headless rendering needs a compatible GPU adapter; Linux software Vulkan also wo
   HTTPS URL, such as a Navidrome instance. Use a server account or a revocable OpenSubsonic API
   key if your server supports its API-key extension. Passwords and keys are session-only.
   Only plain HTTP on loopback IPs is accepted for local testing. The client never follows redirects.
-- Search for songs, then choose **Play** or **Download**. Play buffers the original file before
-  starting. Download stores an original copy in the app data folder and adds it to the offline
-  library. MP3 and FLAC are supported, up to 128 MiB per file. The server is never modified.
+- Search for songs, then choose **Play** or **Download**. Compatible desktop raw FLAC can
+  start before the full file arrives. MP3 and the Android preview still buffer before playing.
+  Desktop streaming shows Starting, Streaming, Buffering, or Stream interrupted; Stop
+  cancels the request, and Retry from start starts a new one. Streamed FLAC cannot seek or
+  automatically resume from the last position yet. **Download** stores the server-provided
+  copy separately in your offline library; the server determines whether it is the original.
+  The file-size limit is 128 MiB. The server is never modified.
 - [Spotify offline downloads](https://support.spotify.com/us/article/listen-offline/) are separate:
   they stay in Spotify's official app. Sillypee does not export or sync Spotify tracks to a server.

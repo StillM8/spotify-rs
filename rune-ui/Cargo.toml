@@ -28,6 +28,9 @@ symphonia-core = "=0.5.5"
 symphonia-bundle-flac = "=0.5.5"
 
 [target.'cfg(not(target_os = "android"))'.dependencies]
+cpal = "0.16"
+symphonia-core = "=0.5.5"
+symphonia-bundle-flac = "=0.5.5"
 rune = { git = "https://github.com/anomalyco/rune", rev = "ea50a8f3227a95d7dbbe3b8792b519f5c5bad5b0", default-features = false, features = ["accessibility", "dbus", "embedded-fonts", "metal-backend", "x11", "tooling"] }
 
 [target.'cfg(target_os = "android")'.dependencies]

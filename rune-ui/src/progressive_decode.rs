@@ -38,6 +38,7 @@ pub(crate) struct FlacInfo {
 pub(crate) enum DecodeError {
     Cancelled,
     Input,
+    AccessDenied,
     NotFlac,
     Unsupported,
     InputLimit,
@@ -51,6 +52,9 @@ impl std::fmt::Display for DecodeError {
         f.write_str(match self {
             Self::Cancelled => "Playback was cancelled.",
             Self::Input => "The server audio transfer failed.",
+            Self::AccessDenied => {
+                "The server denied streaming. Check your server connection and permissions."
+            }
             Self::NotFlac => "The server did not return native FLAC audio.",
             Self::Unsupported => "Progressive FLAC supports mono or stereo up to 192 kHz.",
             Self::InputLimit => "The FLAC header or frame exceeds the streaming safety limit.",
@@ -69,6 +73,8 @@ fn read_header(reader: &mut impl Read, bytes: &mut [u8]) -> Result<(), DecodeErr
     reader.read_exact(bytes).map_err(|e| match e.kind() {
         io::ErrorKind::ConnectionAborted => DecodeError::Cancelled,
         io::ErrorKind::UnexpectedEof => DecodeError::Truncated,
+        io::ErrorKind::Unsupported => DecodeError::NotFlac,
+        io::ErrorKind::PermissionDenied => DecodeError::AccessDenied,
         _ => DecodeError::Input,
     })
 }

@@ -5250,6 +5250,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "chrono",
+ "cpal",
  "dirs",
  "jni 0.21.1",
  "librespot",

@@ -207,8 +207,16 @@ impl State {
                 .set_local_shuffle(self.preferences.shuffle_on_library);
             self.applied_shuffle = Some(self.preferences.shuffle_on_library);
         }
-        self.source
-            .set_https_proxy(self.preferences.proxy_url.as_deref());
+        let was_connected = self.source.connected;
+        self.source.set_https_proxy(self.preferences.proxy_url.as_deref());
+        if was_connected && !self.source.connected {
+            let status = self.source.status.clone();
+            self.cancel_server_playback();
+            if self.server_track_label.take().is_some() {
+                self.local_audio.stop();
+            }
+            self.source.status = status;
+        }
         let quality = self.quality();
         if self.applied_bitrate != Some(quality) && self.backend.is_some() {
             self.send(Cmd::Quality(quality));
@@ -247,7 +255,7 @@ impl State {
         self.local_audio.stop();
         self.row_menu = None;
         self.server_track_label = None;
-        self.source.cancel_playback();
+        self.cancel_server_playback();
         self.source.current_track = None;
         self.backend = None;
         let mut parked = std::mem::take(&mut self.parked_sources);

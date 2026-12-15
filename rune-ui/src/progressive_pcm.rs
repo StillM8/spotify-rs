@@ -1,4 +1,4 @@
-//! Test-only fixed-capacity, single-producer/single-consumer PCM bridge.
+//! Fixed-capacity, single-producer/single-consumer PCM bridge.
 //! Positions are counted in real frames; a consumer pads underruns separately.
 use std::sync::{
     Arc,
@@ -69,6 +69,18 @@ impl Producer {
 }
 
 impl Consumer {
+    /// Wait for a small lead before initial playback or after an underrun,
+    /// without holding a short final buffer hostage when the producer ends.
+    pub(crate) fn ready(&self, min_frames: usize) -> bool {
+        let ring = &self.0;
+        ring.finished.load(Ordering::Acquire)
+            || ring
+                .write
+                .load(Ordering::Acquire)
+                .wrapping_sub(ring.read.load(Ordering::Relaxed))
+                >= min_frames.min(ring.capacity / 2)
+    }
+
     /// Copy only real frames into a caller-provided frame-aligned slice;
     /// counter/clock advancement is exactly the returned frame count.
     pub fn pop(&mut self, output: &mut [f32]) -> usize {

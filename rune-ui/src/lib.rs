@@ -27,17 +27,20 @@ mod profile_card;
 mod profile_runtime;
 mod profile_view;
 mod profiles;
-#[cfg(test)]
+#[cfg(any(test, not(target_os = "android")))]
 mod progressive_decode;
-#[cfg(test)]
+#[cfg(any(test, not(target_os = "android")))]
 mod progressive_http;
-#[cfg(test)]
+#[cfg(any(test, not(target_os = "android")))]
 mod progressive_pcm;
+#[cfg(not(target_os = "android"))]
+mod progressive_output;
 #[cfg(test)]
 mod queue_order;
 mod row_actions;
 mod search_view;
 mod server;
+mod server_session;
 mod settings_view;
 mod spotify_link;
 mod spotify_shelf;
@@ -97,6 +100,13 @@ pub fn start() {
                 }
             }
             changed |= s.poll_transport();
+            #[cfg(not(target_os = "android"))]
+            {
+                changed |= s.poll_server_stream();
+                if s.server_stream_needs_poll() {
+                    tx.wake_after(Duration::from_millis(80));
+                }
+            }
             changed |= poll_control_requests(s);
             changed |= s.observe_listening();
             changed |= s.local_covers.poll();

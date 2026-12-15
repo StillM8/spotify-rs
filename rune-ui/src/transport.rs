@@ -31,6 +31,8 @@ enum Route {
     Auto,
     Local,
     Spotify,
+    #[cfg(not(target_os = "android"))]
+    Idle,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -77,6 +79,10 @@ impl Default for Transport {
 }
 
 impl Transport {
+    #[cfg(not(target_os = "android"))]
+    pub(crate) fn use_idle(&mut self) {
+        self.route = Route::Idle;
+    }
     pub fn use_local(&mut self) {
         self.route = Route::Local;
     }
@@ -172,6 +178,26 @@ impl State {
     }
 
     pub fn transport_info(&self) -> TransportInfo {
+        if let Some(stream) = self.server_stream_ui() {
+            return TransportInfo {
+                source: "server",
+                title: stream.title.to_owned(),
+                subtitle: if stream.artist.is_empty() {
+                    "Home server".into()
+                } else {
+                    format!("{} · Home server", stream.artist)
+                },
+                playing: stream.phase == crate::server_session::Phase::Playing,
+                position_ms: stream.position_ms,
+                duration_ms: stream.duration_ms.unwrap_or(0),
+                can_play: stream.phase.can_toggle(),
+                can_skip: false,
+                can_seek: false,
+                can_toggle_modes: false,
+                shuffle: false,
+                repeat: "off",
+            };
+        }
         let local = self.local_audio.snapshot();
         let entries = self.library.entries();
         match self.active_route() {
@@ -277,7 +303,11 @@ impl State {
     }
 
     pub fn apply_transport(&mut self, action: Action) -> bool {
-        let cancelled = action == Action::Stop && self.source.cancel_playback();
+        #[cfg(not(target_os = "android"))]
+        if self.server_stream.is_some() {
+            return self.stream_action(action);
+        }
+        let cancelled = action == Action::Stop && self.cancel_server_playback();
         let info = self.transport_info();
         if !match action {
             Action::Play | Action::Pause | Action::Toggle | Action::Stop => info.can_play,
@@ -354,6 +384,9 @@ impl State {
     /// Stage the next order before EOF, after draining the audio worker's events.
     /// The audio worker is the sole automatic advancement authority.
     pub fn poll_transport(&mut self) -> bool {
+        if self.server_stream_ui().is_some() {
+            return false;
+        }
         if self.active_route() != Route::Local {
             return false;
         }
@@ -435,7 +468,7 @@ impl State {
             return true;
         }
         // Same local handoff as State::play_local, followed by a bounded fallback order.
-        self.source.cancel_playback();
+        self.cancel_server_playback();
         self.local_covers.request(first);
         if self.premium && self.playback.as_ref().is_some_and(|v| v.is_playing) {
             self.send(Cmd::Pause);

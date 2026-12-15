@@ -6,10 +6,29 @@ and disposable credentials. It supports both legacy Server Search and current
 Explore → My server. This gate measures output PCM, not a UI progress slider.
 
 Requirements: Python 3.9+ (3.12 exercised), FFmpeg with FLAC/lavfi, ALSA, and a
-working display/renderer for the actual Sillypee binary under test. No Spotify login.
+working renderer for the actual Sillypee binary under test. Native UI cases use
+Rune’s wall-clock headless renderer and stdin inspector; Linux Mesa lavapipe
+works without X11. No Spotify login.
 Do not use a demo scene; the harness creates a private temporary Sillypee profile.
 Do not point the test at a real account/server. A test started with `--rune`
 stops its own Sillypee process when finished.
+
+```sh
+for case in cancel-headers cancel-first-byte stop retry steady; do
+  python3 qa/streaming/ui-acceptance.py "$case" --app target/debug/spotify-rune || break
+done
+```
+
+These cases open the real app, connect to a disposable OpenSubsonic fixture through
+the UI, navigate to Explore → My server, and use actual Cancel, Stop and Retry
+buttons. They require real 440 Hz PCM before HTTP completion, a frozen elapsed
+clock while buffering, early TCP closure, no old PCM after Stop, and a manual
+retry whose first PCM returns to 440 Hz after the first attempt reached 880 Hz.
+The steady case verifies playable output after 92 seconds. Use `--snaps` with
+an empty directory to collect actual app screenshots. Run inside a trusted Linux
+test account with a usable Vulkan loader and normal renderer environment.
+
+The lower-level measurement harness can also be driven manually:
 
 ```sh
 python3 qa/streaming/measure.py --self-test
@@ -53,6 +72,38 @@ These tests exercise Sillypee against a newly created loopback server with a
 generated FLAC and a temporary database. They verify browsing, separation
 from the metadata catalog, and an explicit download matching the original bytes
 with server-side auto-transcode disabled. They do not verify playback or seek.
+
+To separately test real playback (not just browse/download), use the isolated
+server runner with the same native inspector and ALSA measurements:
+
+```sh
+python3 qa/streaming/check-real-playback.py gonic /path/to/gonic --app target/debug/spotify-rune
+python3 qa/streaming/check-real-playback.py navidrome /path/to/navidrome --app target/debug/spotify-rune
+```
+
+## Desktop FLAC evidence
+
+Linux desktop, native Sillypee executable SHA-256
+`cf79b45fbe1559a493d34103958e25ec417f685a062143b06aa528ec724de488`.
+Rune wall-clock renderer + CPAL/ALSA FIFO; these were actual output frames,
+not a listening session or physical headphone/speaker test.
+
+- Throttled fixture: first 440 Hz PCM 0.123 s after headers at 15,062 of
+  1,732,106 bytes. The middle marker was present; 1320 Hz at 93.442 s while
+  the response was incomplete. Max marker gap 1.142 s. Native **Stop** closed
+  the peer in 0.004 s at 1,415,828 bytes, with no stale PCM past the grace window.
+- **Cancel** before the response and before the first byte closed both TCP
+  connections before any audio. A separate stall froze the UI clock at 0:02
+  while PCM was quiet. Stop closed the partial response.
+- Deliberate truncation after the 880 Hz marker showed **Stream interrupted**.
+  No automatic request was made in the wait window. **Retry from start** issued
+  one new request without a range/offset and 440 Hz was the first retried PCM.
+- gonic 0.23.0 and Navidrome 0.65.0 both returned byte-identical raw FLAC and
+  reached native **Streaming**, expected PCM and **Stop**. Those tests did not
+  throttle the real providers or assert first audio before their HTTP EOF.
+- The Rust regression suite passed 124 tests, with 16 opt-in tests excluded
+  from the default run. No Android APK, Windows/macOS device coverage, MP3
+  progressive playback, seek, or automatic reconnect is implied.
 
 Build the Rust test executable using `cargo test --locked -p spotify-rune --lib
 --no-run` and use the reported executable path. Supply the pinned Linux binary

@@ -89,6 +89,12 @@ impl Track {
     pub fn id(&self) -> &str {
         &self.id
     }
+    /// The FLAC-only progressive path is a desktop feature until Android's
+    /// independent audio output and service lifecycle pass verification.
+    pub fn can_stream(&self) -> bool {
+        cfg!(not(target_os = "android")) && self.ext() == Some("flac")
+    }
+
     fn ext(&self) -> Option<&'static str> {
         if self.suffix.eq_ignore_ascii_case("flac") {
             Some("flac")
@@ -105,6 +111,8 @@ pub enum Reply {
     Tracks(Vec<Track>),
     Browse(Vec<Track>),
     Audio(NamedTempFile, bool, Track),
+    #[cfg(not(target_os = "android"))]
+    Stream(crate::progressive_http::StreamSource, Track),
 }
 
 enum Action {
@@ -342,14 +350,14 @@ impl Source {
         } else {
             None
         };
-        self.dispatch(
-            Action::Audio(track, save, dir),
-            if save {
-                "Downloading to this device…"
-            } else {
-                "Buffering from your server…"
-            },
-        );
+        let status = if save {
+            "Downloading to this device…"
+        } else if track.can_stream() {
+            "Starting FLAC stream…"
+        } else {
+            "Buffering the full track from your server…"
+        };
+        self.dispatch(Action::Audio(track, save, dir), status);
     }
 
     pub fn is_buffering(&self) -> bool {
@@ -386,18 +394,50 @@ impl Source {
         if std::thread::Builder::new()
             .name("self-hosted-music".into())
             .spawn(move || {
-                let result = tokio::runtime::Builder::new_current_thread()
+                let runtime = match tokio::runtime::Builder::new_current_thread()
                     .enable_all()
                     .build()
-                    .map_err(|_| "Couldn’t start the network worker.".to_string())
-                    .and_then(|runtime| runtime.block_on(async {
-                        tokio::select! {
-                            biased;
-                            _ = &mut cancelled => Err("Request cancelled.".into()),
-                            reply = connection.execute(action) => reply,
+                {
+                    Ok(runtime) => runtime,
+                    Err(_) => {
+                        let _ = send.send(Err("Couldn’t start the network worker.".into()));
+                        return;
+                    }
+                };
+                runtime.block_on(async {
+                    #[cfg(not(target_os = "android"))]
+                    if let Action::Audio(track, false, _) = &action
+                        && track.can_stream()
+                    {
+                        let request = connection.client(true).and_then(|client| {
+                            connection.request(
+                                &client,
+                                "stream",
+                                &[("id", track.id()), ("format", "raw")],
+                            )
+                        });
+                        match request {
+                            Ok(request) => {
+                                let track = track.clone();
+                                crate::progressive_http::run(request, cancelled, move |outcome| {
+                                    let _ =
+                                        send.send(outcome.map(|stream| Reply::Stream(stream, track)));
+                                })
+                                .await;
+                            }
+                            Err(error) => {
+                                let _ = send.send(Err(error));
+                            }
                         }
-                    }));
-                let _ = send.send(result);
+                        return;
+                    }
+                    let result = tokio::select! {
+                        biased;
+                        _ = &mut cancelled => Err("Request cancelled.".into()),
+                        reply = connection.execute(action) => reply,
+                    };
+                    let _ = send.send(result);
+                });
             })
             .is_err()
         {
@@ -474,12 +514,18 @@ fn token(secret: &str, salt: &str) -> Result<String, String> {
 }
 
 impl Connection {
-    async fn execute(&self, action: Action) -> Result<Reply, String> {
+    fn client(&self, progressive: bool) -> Result<Client, String> {
         let mut builder = Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .no_proxy()
-            .connect_timeout(Duration::from_secs(8))
-            .timeout(Duration::from_secs(90));
+            .connect_timeout(Duration::from_secs(8));
+        builder = if progressive {
+            // Active streams have no total-duration deadline; enforce an idle
+            // read deadline instead. Startup also has an absolute deadline.
+            builder.read_timeout(Duration::from_secs(12))
+        } else {
+            builder.timeout(Duration::from_secs(90))
+        };
         #[cfg(target_os = "android")]
         { builder = builder.use_rustls_tls(); }
         if let Some(proxy) = &self.proxy {
@@ -487,9 +533,13 @@ impl Connection {
                 .map_err(|_| "The HTTPS proxy setting is invalid.".to_string())?;
             builder = builder.proxy(proxy);
         }
-        let client = builder
+        builder
             .build()
-            .map_err(|_| "Couldn’t initialize the HTTPS client.".to_string())?;
+            .map_err(|_| "Couldn’t initialize the HTTPS client.".to_string())
+    }
+
+    async fn execute(&self, action: Action) -> Result<Reply, String> {
+        let client = self.client(false)?;
         match action {
             Action::Connect => {
                 let response = self.get(&client, "ping", &[]).await?;
@@ -608,18 +658,18 @@ impl Connection {
         }
     }
 
-    async fn get(
+    fn request(
         &self,
         client: &Client,
         endpoint: &str,
         args: &[(&str, &str)],
-    ) -> Result<Response, String> {
+    ) -> Result<reqwest::RequestBuilder, String> {
         let url = self
             .base
             .join(&format!("rest/{endpoint}.view"))
             .map_err(|_| "Invalid server URL.".to_string())?;
         let common = [("f", "json"), ("v", "1.16.1"), ("c", "Spotify-rs-Rune")];
-        let request = match &self.auth {
+        Ok(match &self.auth {
             Auth::Salted { user, secret } => {
                 let mut randomness = [0; 16];
                 rand_bytes(&mut randomness)
@@ -641,8 +691,16 @@ impl Connection {
                     client.post(url).form(&params)
                 })
             }
-        };
-        let response = request.send().await.map_err(|_| {
+        })
+    }
+
+    async fn get(
+        &self,
+        client: &Client,
+        endpoint: &str,
+        args: &[(&str, &str)],
+    ) -> Result<Response, String> {
+        let response = self.request(client, endpoint, args)?.send().await.map_err(|_| {
             "Couldn’t reach the server. Check the URL, TLS, and connection.".to_string()
         })?;
         if !response.status().is_success() {

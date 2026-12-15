@@ -10,11 +10,13 @@ See the [design notes](progressive-audio-design.md) and [PCM and socket acceptan
 
 - [x] Add cancellation for pending server playback during Stop, track replacement and profile changes. A loopback fixture verified TCP closure and no old playback when switching back to a profile. The cancel button passed a narrow Sillypee UI test. Disconnect and source handoff use the same cancellation path; physical-device retesting stays open.
 - [x] Build and test the experimental HTTP, FLAC and PCM-ring components together against a loopback response. This is decoder output, not device playback.
-- [ ] Start decoded audio before the response finishes, with a bounded buffer. On a healthy throttled connection, hear or capture valid PCM past 90 seconds wall time. A paused or stalled decoder must not grow memory indefinitely or block the UI.
+- [x] Desktop raw FLAC: play real PCM before response completion, then past 90 seconds while the socket is open. A native Linux UI run verified this with bounded buffers and early Stop; see [recorded QA](../qa/streaming/README.md#desktop-flac-evidence).
+- [x] Desktop UI Cancel before any audio, frozen elapsed position while buffering, and manual Retry from start after a truncated response. Retry does not issue Range or timeOffset.
 - [ ] Verify seek/reconnect with distinct markers in an actual recording. Track raw, fresh transcode and warmed transcode separately. Check 206/Content-Range and the representation before partial reuse. Disable seek for paths that can't prove it; don't fake it by changing the slider.
 - [ ] Separately verify authorized downloads and cold-start offline playback. Test disabled downloads and server transcodes; call a file original only when its bytes match.
 - [x] Browse and download an original FLAC from isolated Navidrome 0.65.0 and gonic 0.23.0. Sillypee saved byte-for-byte copies only to the local library. This is not a progressive playback test.
-- [ ] Pass the progressive playback gate with a controlled fixture and pinned real Navidrome and gonic.
+- [x] Play and stop native FLAC on isolated Navidrome 0.65.0 and gonic 0.23.0. Both served the fixture's original bytes. The before-EOF timing and TCP-close checks were made on the controlled throttled fixture, not on the unthrottled real servers.
+- [ ] Verify desktop output beyond the tested Linux ALSA configuration. MP3, Android and desktop devices that reject the source sample rate are not covered by this FLAC gate.
 
 ## 2. Branded Android upgrade and screen-off playback
 

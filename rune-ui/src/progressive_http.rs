@@ -1,4 +1,4 @@
-//! Experimental encoded FLAC pipe. Not connected to Sillypee's playback UI yet.
+//! Bounded raw FLAC HTTP, decoder worker, and streaming session handoff.
 use std::io::{self, Read};
 use tokio::sync::{mpsc, oneshot};
 
@@ -102,6 +102,12 @@ async fn pump(
 ) -> Result<(), io::ErrorKind> {
     let mut response = request.send().await.map_err(from_http)?;
     // An unsolicited partial response is never a complete raw FLAC representation.
+    if matches!(
+        response.status(),
+        reqwest::StatusCode::UNAUTHORIZED | reqwest::StatusCode::FORBIDDEN
+    ) {
+        return Err(io::ErrorKind::PermissionDenied);
+    }
     if response.status() != reqwest::StatusCode::OK {
         return Err(io::ErrorKind::InvalidData);
     }
@@ -127,7 +133,7 @@ async fn pump(
                 continue;
             }
             if prefix != b"fLaC" {
-                return Err(io::ErrorKind::InvalidData);
+                return Err(io::ErrorKind::Unsupported);
             }
             queue
                 .send(Message::Bytes(prefix.clone()))
@@ -145,6 +151,149 @@ async fn pump(
         return Err(io::ErrorKind::UnexpectedEof);
     }
     Ok(())
+}
+
+#[cfg(not(target_os = "android"))]
+use crate::{
+    progressive_decode::{DecodeError, FlacInfo, decode_flac},
+    progressive_pcm::{Consumer, Producer, bridge},
+};
+
+/// All four members belong to this playback generation, not to the library.
+/// Dropping the lifetime guard aborts even if the network is stalled.
+#[cfg(not(target_os = "android"))]
+pub(crate) struct StreamSource {
+    pub info: FlacInfo,
+    pub pcm: Consumer,
+    pub completion: oneshot::Receiver<Result<(), DecodeError>>,
+    pub lifetime: StreamLifetime,
+}
+
+#[cfg(not(target_os = "android"))]
+pub(crate) struct StreamLifetime {
+    _cancel: Cancel,
+    stopped: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+#[cfg(not(target_os = "android"))]
+impl Drop for StreamLifetime {
+    fn drop(&mut self) {
+        self.stopped
+            .store(true, std::sync::atomic::Ordering::Release);
+    }
+}
+
+#[cfg(not(target_os = "android"))]
+const START_DEADLINE: std::time::Duration = std::time::Duration::from_secs(20);
+
+/// Retain this network runtime until the decoder terminates. The caller's pending
+/// guard controls startup; a new guard delivered with the first real PCM controls
+/// the rest of the session. Polling the ready reply must not cancel that session.
+#[cfg(not(target_os = "android"))]
+pub(crate) async fn run(
+    request: reqwest::RequestBuilder,
+    mut pending_cancel: oneshot::Receiver<()>,
+    deliver: impl FnOnce(Result<StreamSource, String>),
+) {
+    use std::{
+        cell::RefCell,
+        sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        },
+        time::Duration,
+    };
+    let (encoded, cancel) = start(request);
+    let stopped = Arc::new(AtomicBool::new(false));
+    let lifetime = StreamLifetime {
+        _cancel: cancel,
+        stopped: Arc::clone(&stopped),
+    };
+    let (ready_tx, mut ready_rx) = oneshot::channel();
+    let (completion_tx, completion) = oneshot::channel();
+    let (done_tx, mut done) = oneshot::channel();
+    if std::thread::Builder::new()
+        .name("server-flac-decode".into())
+        .spawn(move || {
+            let stage = RefCell::new(None::<(FlacInfo, Producer, Option<Consumer>)>);
+            let mut ready = Some(ready_tx);
+            let result = decode_flac(
+                encoded,
+                |info| {
+                    let (producer, consumer) =
+                        bridge(info.channels.into(), 16_384).ok_or(DecodeError::Unsupported)?;
+                    *stage.borrow_mut() = Some((info, producer, Some(consumer)));
+                    Ok(())
+                },
+                |samples| {
+                    let mut stage = stage.borrow_mut();
+                    let (info, producer, consumer) =
+                        stage.as_mut().ok_or(DecodeError::InvalidFrame)?;
+                    let channels = usize::from(info.channels);
+                    let mut offset = 0;
+                    while offset < samples.len() {
+                        if stopped.load(Ordering::Acquire) || producer.cancelled() {
+                            return Err(DecodeError::Cancelled);
+                        }
+                        let written = producer.push(&samples[offset..]);
+                        offset += written * channels;
+                        if written != 0 {
+                            if let Some(first) = ready.take() {
+                                let consumer = consumer.take().ok_or(DecodeError::InvalidFrame)?;
+                                first
+                                    .send((*info, consumer))
+                                    .map_err(|_| DecodeError::Cancelled)?;
+                            }
+                        } else {
+                            // Only the decoder worker waits on backpressure. The callback never
+                            // blocks, and paused streams retain a fixed-size memory budget.
+                            std::thread::sleep(Duration::from_millis(12));
+                        }
+                    }
+                    Ok(())
+                },
+            );
+            // Publish terminal status before the ring can be observed drained.
+            let _ = completion_tx.send(result);
+            if let Some((_, producer, _)) = stage.into_inner() {
+                producer.finish();
+            }
+            drop(ready);
+            let _ = done_tx.send(());
+        })
+        .is_err()
+    {
+        deliver(Err("Couldn’t start the FLAC decoder.".into()));
+        return;
+    }
+
+    let first = tokio::select! {
+        biased;
+        _ = &mut pending_cancel => return,
+        _ = tokio::time::sleep(START_DEADLINE) => {
+            deliver(Err("The server didn’t send enough FLAC audio to start. Try again.".into()));
+            return;
+        }
+        first = &mut ready_rx => first,
+    };
+    match first {
+        Ok((info, pcm)) => {
+            deliver(Ok(StreamSource {
+                info,
+                pcm,
+                completion,
+                lifetime,
+            }));
+            let _ = (&mut done).await;
+        }
+        Err(_) => {
+            let error = match completion.await {
+                Ok(Err(error)) => error.to_string(),
+                _ => "The FLAC stream stopped before playback could start.".into(),
+            };
+            deliver(Err(error));
+        }
+    }
 }
 
 #[cfg(test)]
@@ -261,6 +410,61 @@ mod tests {
         .unwrap();
     }
 
+    #[cfg(not(target_os = "android"))]
+    #[tokio::test]
+    #[ignore = "requires local TCP and a generated FLAC fixture"]
+    async fn session_transfers_cancel_authority_after_first_pcm() {
+        let path = std::env::var_os("RUNE_PROGRESSIVE_FLAC").expect("set RUNE_PROGRESSIVE_FLAC");
+        let file = std::fs::read(path).unwrap();
+        let head = 64 * 1024;
+        assert!(file.len() > head);
+        let headers = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", file.len());
+        let reply = [headers.as_bytes(), &file[..head]].concat();
+        let (url, peer) = tcp_fixture(reply, |mut conn| {
+            assert_eq!(conn.read(&mut [0]).unwrap(), 0, "session left TCP open");
+        });
+        let (initial_guard, pending_cancel) = oneshot::channel();
+        let (ready, source) = oneshot::channel();
+        let run = tokio::spawn(run(client().get(url), pending_cancel, move |outcome| {
+            let _ = ready.send(outcome);
+        }));
+        let StreamSource {
+            mut pcm,
+            mut completion,
+            lifetime,
+            info,
+        } = tokio::time::timeout(Duration::from_secs(3), source)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        drop(initial_guard);
+        let mut actual = vec![0.; usize::from(info.channels) * 1024];
+        let count = pcm.pop(&mut actual);
+        assert!(count > 0, "ready session had no PCM");
+        assert!(actual.iter().any(|value| value.abs() > 0.01));
+        // Ready/polling drops the old pending token. Network lifetime now belongs
+        // to playback, and closing it must stop the decoder even with the ring held.
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(matches!(
+            completion.try_recv(),
+            Err(oneshot::error::TryRecvError::Empty)
+        ));
+        drop(lifetime);
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(3), completion)
+                .await
+                .unwrap()
+                .unwrap(),
+            Err(DecodeError::Cancelled)
+        );
+        tokio::time::timeout(Duration::from_secs(3), run)
+            .await
+            .unwrap()
+            .unwrap();
+        peer.join().unwrap();
+    }
+
     #[tokio::test]
     #[ignore = "requires local TCP and a generated FLAC fixture"]
     async fn real_flac_reaches_pcm_bridge_before_response_completes() {
@@ -362,7 +566,7 @@ mod tests {
         let cases: [(&[u8], io::ErrorKind); 3] = [
             (
                 b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\n<html",
-                io::ErrorKind::InvalidData,
+                io::ErrorKind::Unsupported,
             ),
             (
                 b"HTTP/1.1 206 Partial Content\r\nContent-Length: 4\r\n\r\nfLaC",

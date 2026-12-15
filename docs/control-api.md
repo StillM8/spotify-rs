@@ -61,7 +61,7 @@ Example when a file is loaded:
 }
 ```
 
-`source` is `idle` or `local`; buffered server playback is also local. Spotify playback is not exposed. `repeat` is `off`, `all`, or `one`. Treat the
+`source` is `idle` or `local`; home-server playback is also reported as local. Spotify playback is not exposed. `repeat` is `off`, `all`, or `one`. Treat the
 capability flags as the app's current hints, not as a guarantee the next command completes.
 A track title can be personal information; avoid copying snapshots into public or long-lived logs.
 Sillypee does not expose local file paths, Spotify or music-server credentials, or the control token.
@@ -83,7 +83,8 @@ rune_curl -H 'Content-Type: application/json' \
 | `repeat` | Cycle repeat mode for the active source |
 | `stop` | Stop local audio |
 
-The API controls Sillypee's own local audio, including compatible buffered OpenSubsonic audio.
+The API controls Sillypee's own local audio, including compatible OpenSubsonic audio. Use
+the capability flags: progressive FLAC advertises no seek, skip, shuffle or repeat.
 Spotify controls stay inside the app, and the API does not export Spotify data or control the
 Free Web Player. There are no endpoints for launching arbitrary
 files or URLs, entering account credentials, uploading music, or administering a music server.
