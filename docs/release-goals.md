@@ -47,6 +47,10 @@ Current behavior: the personal Spotify Library shelf uses Spotify sign-in and se
 - [ ] With prior consent, test already-downloaded tracks in airplane mode on a physical device and test a non-downloaded negative. This verifies Spotify-controlled offline playback, not audio import or an index of Spotify downloads. See [Spotify's offline SDK notes](https://developer.spotify.com/blog/2019-11-27-offline-mobile-sdk).
 - [ ] Keep the public app on official handoff until written scope and access are resolved. A separate tab is not permission to offer a combined player. [Access tiers](https://developer.spotify.com/business/documentation/web-api/concepts/access-tiers) and [Developer Policy](https://developer.spotify.com/policy) govern different parts of approval.
 
+## Planned: Connect devices across locations
+
+See the [Connected devices roadmap](feature-parity/connected-devices.md). Start with pairing and control without moving audio, add optional same-account remote access, then prove handoff, headless playback, Home Assistant and thin receivers separately. This is separate from the current playback release gates.
+
 ## Order
 
 Fix server cancellation first and build the evidence harness alongside it. Keep separate acceptance checks for progressive stream, Android playback and shuffle. Continue with true gapless and ReplayGain only after the earlier playback paths pass the corresponding gates.

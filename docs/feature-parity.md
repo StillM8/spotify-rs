@@ -14,6 +14,7 @@ Sillypee is a music-first player for local files and home servers, with separate
 - [Home servers and streaming](feature-parity/home-servers.md): capabilities, progressively decoded audio, seek, offline, server adapters, network shares and multiroom.
 - [Library, queue and player experience](feature-parity/library-and-queue-ux.md): no-repeat shuffle, queue restore, edition-aware search, rules, art, lyrics, motion and accessibility.
 - [Catalog, discovery and sharing](feature-parity/metadata-and-discovery.md): recording identity, fingerprints, valid artwork, metadata provenance, private suggestions, portable playlists and long-form media.
+- [Connected devices, accounts and headless players](feature-parity/connected-devices.md): local/remote controls, cross-location identity, playback handoff, Home Assistant, and ESP32 receivers.
 - [Mobile and platform integration](feature-parity/mobile-platforms.md): signed Android updates, lifecycle, power, system controls, iOS, casting and car playback.
 - [Subscriptions, integrations and extensibility](feature-parity/integrations-and-subscriptions.md): service permissions, MPRIS, Home Assistant, events, adapter safety and opt-in scrobbling.
 - [Specialist features and release operations](feature-parity/specialist-and-release.md): radio, visualizers, spoken-word, DJ and general-video boundaries, packaging and verification.
