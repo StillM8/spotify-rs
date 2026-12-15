@@ -165,3 +165,17 @@ The mono reference spans 229,733 frames at 44.1 kHz, including 12,347 authored s
 Native Linux executable SHA-256: `a6f0a47639fe255f08a96b8db221c3c974de60a5552d5d3e00b959aa7b549c44`. In this build, the mono capture matched all 229,733 frames exactly; stereo matched 227,685 frames after the fixed 2,048-frame startup exclusion. Both splice offsets were zero.
 
 Standard intentionally added 4,397 and 3,153 frames at these two fixture boundaries. Mixed-rate fallback played the 880 Hz marker and continued to C. Stop during A suppressed every B sample and did not restart past A’s natural boundary. The standard Rust test suite passed 141 tests (19 optional tests ignored). The shared Android worker was type-checked with stubs only, not built as an APK or exercised on a phone.
+
+## Native local FLAC ReplayGain
+
+On Linux, enable the Rune inspector build and use Python 3, FFmpeg, and ALSA. The harness writes isolated FLAC and profile fixtures, selects the real **Volume normalization** controls, and checks the actual PCM stream with Flat EQ and default volume:
+
+```sh
+for case in off track album gapless crossfade; do
+  python3 qa/streaming/replaygain-acceptance.py "$case" --app target/debug/spotify-rune || break
+done
+```
+
+The fixtures test unchanged output with Off and absent tags; Track equalizes two different original levels, while Album preserves their 4:1 ratio using shared tags. The negative controls cover missing peak metadata, peak-limited gain, and album gain without a usable album peak. The Gapless case checks exact positions and independently normalized samples at a same-format boundary; Crossfade tests actual simultaneous two-tone overlap. These are software-output checks, not perceptual listening, external-DAC, or physical Android tests. The [FLAC format](https://www.rfc-editor.org/rfc/rfc9639.html#section-8.6) defines Vorbis comment framing; [Xiph’s ReplayGain options](https://www.xiph.org/flac/documentation_tools_flac.html) explain peak-based adjustment. Sillypee's +12 dB boost cap is a player policy, not a FLAC-format limit.
+
+Native Linux executable SHA-256: `f4c31300533948df45d31abf9e8b71145ca1ce6b36085410849fc2f1fc6d69e7`. Off matched 394,016 authored samples. Track mode matched fixture peaks of 4,000 and 16,000 to 8,000 and 8,001. Album retained their 4:1 contrast. Untagged and positive-without-peak fixtures stayed unchanged; a file with a reported 0.90 peak limited a boost to ×1.111. The Gapless splice added or removed zero frames and all 112,491 adjusted samples matched within 1 LSB. Crossfade had 45 simultaneous-tone windows. The default Rust suite passed 153 tests (20 optional cases ignored). Android worker branches type-checked with stubs; no APK, device, or battery test.

@@ -318,7 +318,7 @@ impl State {
             }
             Ok(Reply::Audio(file, false, track)) => {
                 let path = file.path().to_owned();
-                self.play_local_inner(path, false);
+                self.play_local_inner(path, crate::local_audio::FileOrigin::ServerBuffer);
                 self.server_audio = Some(file);
                 self.source.current_track = Some(track.id().to_owned());
                 #[cfg(target_os = "android")]
@@ -354,10 +354,11 @@ impl State {
     }
 
     pub fn play_local(&mut self, path: std::path::PathBuf) {
-        self.play_local_inner(path, true);
+        self.play_local_inner(path, crate::local_audio::FileOrigin::OnDevice);
     }
 
-    fn play_local_inner(&mut self, path: std::path::PathBuf, look_for_cover: bool) {
+    fn play_local_inner(&mut self, path: std::path::PathBuf, origin: crate::local_audio::FileOrigin) {
+        let look_for_cover = origin == crate::local_audio::FileOrigin::OnDevice;
         self.drop_queued_restore();
         self.checkpoint_local_queue(true);
         self.queue_panel_open = false;
@@ -372,7 +373,10 @@ impl State {
         self.discovery.listens.break_run();
         self.server_track_label = None;
         self.source.current_track = None;
-        self.local_audio.open(path);
+        match origin {
+            crate::local_audio::FileOrigin::OnDevice => self.local_audio.open(path),
+            crate::local_audio::FileOrigin::ServerBuffer => self.local_audio.open_server_buffer(path),
+        }
         #[cfg(target_os = "android")]
         if look_for_cover && let Some(current) = self.local_audio.snapshot().path.clone() {
             self.stage_local_order(current);

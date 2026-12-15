@@ -1,5 +1,6 @@
 //! Same-format local FLAC handoff through one Rodio source. Disk/decoder work
 //! is off the mixer callback; the source moves between immutable PCM segments.
+use super::{ReplayControl, ReplayFactors, apply_replay_gain};
 use rodio::{Decoder, Source, source::SeekError};
 use std::{
     fs::File,
@@ -40,6 +41,7 @@ struct Link {
 
 pub(super) struct Segment {
     samples: Samples,
+    replay_factors: ReplayFactors,
     len: usize,
     pub rate: u32,
     pub channels: u16,
@@ -124,6 +126,9 @@ pub(super) fn prepare(
     if len > MAX_PCM_BYTES / if bits <= 16 { 2 } else { 4 } {
         return None;
     }
+    // The parser rewinds/restores the same descriptor; tags and decoded
+    // samples cannot come from separately reopened versions of the file.
+    let replay_factors = ReplayFactors::from_file(&mut file);
     file.rewind().ok()?;
     let mut decoder = Decoder::try_from(file).ok()?;
     if decoder.sample_rate() != rate || decoder.channels() != channels {
@@ -158,6 +163,7 @@ pub(super) fn prepare(
     }
     Some(Arc::new(Segment {
         samples,
+        replay_factors,
         len,
         rate,
         channels,
@@ -175,10 +181,17 @@ pub(super) struct Continuous {
     index: usize,
     terminal: bool,
     epoch: Arc<AtomicU64>,
+    replay_gain: ReplayControl,
+    gain: Option<f32>,
 }
 
 impl Continuous {
-    pub fn new(segment: Arc<Segment>, position: Duration, epoch: Arc<AtomicU64>) -> Self {
+    pub fn new(
+        segment: Arc<Segment>,
+        position: Duration,
+        epoch: Arc<AtomicU64>,
+        replay_gain: ReplayControl,
+    ) -> Self {
         let index = segment.sample_for(position);
         segment.cursor.store(index, Ordering::Release);
         Self {
@@ -186,6 +199,8 @@ impl Continuous {
             index,
             epoch,
             terminal: false,
+            replay_gain,
+            gain: None,
         }
     }
 }
@@ -208,6 +223,7 @@ impl Iterator for Continuous {
             {
                 self.segment = Arc::clone(&link.next);
                 self.index = 0;
+                self.gain = None;
             } else {
                 self.terminal = true;
                 return None;
@@ -216,7 +232,10 @@ impl Iterator for Continuous {
         let sample = self.segment.samples.get(self.index)?;
         self.index += 1;
         self.segment.cursor.store(self.index, Ordering::Release);
-        Some(sample)
+        let gain = *self
+            .gain
+            .get_or_insert_with(|| self.replay_gain.factor(self.segment.replay_factors));
+        Some(apply_replay_gain(sample, gain))
     }
 }
 
@@ -248,6 +267,7 @@ mod tests {
         Arc::new(Segment {
             len: samples.len(),
             samples: Samples::S16(samples),
+            replay_factors: ReplayFactors::default(),
             rate: 48_000,
             channels,
             cursor: AtomicUsize::new(0),
@@ -266,7 +286,7 @@ mod tests {
         let b = segment(vec![0, 0, 321, -322], 2);
         let epoch = Arc::new(AtomicU64::new(7));
         assert!(a.link(b.clone(), 7));
-        let mut source = Continuous::new(a, Duration::ZERO, epoch);
+        let mut source = Continuous::new(a, Duration::ZERO, epoch, ReplayControl::default());
         assert_eq!(
             source.by_ref().take(4).collect::<Vec<_>>(),
             [123, -124, 125, -126].map(pcm)
@@ -283,7 +303,8 @@ mod tests {
         let a = segment(vec![1], 1);
         let b = segment(vec![2], 1);
         assert!(a.link(b.clone(), 1));
-        let mut source = Continuous::new(a, Duration::ZERO, epoch.clone());
+        let mut source =
+            Continuous::new(a, Duration::ZERO, epoch.clone(), ReplayControl::default());
         assert_eq!(source.next(), Some(pcm(1)));
         assert!(!b.cancel_or_claimed());
         assert_eq!(source.next(), None);
@@ -292,11 +313,42 @@ mod tests {
         let a = segment(vec![3], 1);
         let b = segment(vec![4], 1);
         assert!(a.link(b.clone(), 1));
-        let mut source = Continuous::new(a, Duration::ZERO, epoch);
+        let mut source = Continuous::new(a, Duration::ZERO, epoch, ReplayControl::default());
         assert_eq!(source.next(), Some(pcm(3)));
         assert_eq!(source.next(), Some(pcm(4)));
         assert!(b.cancel_or_claimed());
         assert!(b.started());
+    }
+
+    #[test]
+    fn prepared_successor_latches_mode_on_its_first_sample_without_a_live_jump() {
+        use crate::replay_gain::Mode;
+        let mut a = segment(vec![1000, 2000], 1);
+        Arc::get_mut(&mut a).unwrap().replay_factors = ReplayFactors {
+            track: 0.5,
+            album: 0.125,
+        };
+        let mut b = segment(vec![4000, 8000], 1);
+        Arc::get_mut(&mut b).unwrap().replay_factors = ReplayFactors {
+            track: 0.875,
+            album: 0.25,
+        };
+        assert!(a.link(b, 1));
+        let control = ReplayControl::default();
+        control.set(Mode::Track);
+        let mut source = Continuous::new(
+            a,
+            Duration::ZERO,
+            Arc::new(AtomicU64::new(1)),
+            control.clone(),
+        );
+        assert_eq!(source.next(), Some(pcm(500)));
+        control.set(Mode::Album);
+        assert_eq!(source.next(), Some(pcm(1000))); // A keeps Track factor
+        assert_eq!(source.next(), Some(pcm(1000))); // first B sample uses Album factor
+        control.set(Mode::Off);
+        assert_eq!(source.next(), Some(pcm(2000))); // B keeps Album factor after setting change
+        assert_eq!(source.next(), None);
     }
 
     #[test]
@@ -306,7 +358,8 @@ mod tests {
         assert!(!a.link(segment(vec![8, 9], 2), 1));
         assert!(a.link(b.clone(), 1));
         let epoch = Arc::new(AtomicU64::new(1));
-        let mut source = Continuous::new(a, Duration::ZERO, epoch.clone());
+        let mut source =
+            Continuous::new(a, Duration::ZERO, epoch.clone(), ReplayControl::default());
         assert_eq!(source.next(), Some(pcm(4)));
         epoch.store(2, Ordering::Release);
         assert_eq!(source.next(), Some(pcm(5)));

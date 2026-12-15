@@ -10,6 +10,7 @@ use crate::android_output::Output as OutputStream;
 use crate::{
     queue_order::{Direction, Plan, Selection},
     queue_session::QueueSession,
+    replay_gain::{self, Mode, Tags},
 };
 pub use local_eq::EqPreset;
 use local_eq::{EqControl, Equalized};
@@ -23,7 +24,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc,
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering},
         mpsc::{self, Receiver, RecvTimeoutError, Sender},
     },
     thread,
@@ -57,6 +58,7 @@ pub struct LocalAudio {
     worker: Option<Worker>,
     file_revision: u64,
     equalizer: EqControl,
+    replay_gain: ReplayControl,
     sent_plan: Option<NextPlan>,
     queue_owned: bool,
     confirmed_queue: Option<Arc<QueueSession>>,
@@ -111,8 +113,15 @@ pub(crate) struct NextPlan {
     loop_order: bool,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum FileOrigin {
+    #[default]
+    OnDevice,
+    ServerBuffer,
+}
+
 pub(crate) enum Command {
-    Open(u64, Vec<PathBuf>),
+    Open(u64, Vec<PathBuf>, FileOrigin),
     OpenQueue(u64, QueueSession, bool, QueueModes),
     QueueSettings(u64, bool, QueueModes),
     MoveQueue(u64, Direction),
@@ -153,12 +162,26 @@ impl LocalAudio {
         }
     }
 
+    /// ReplayGain is frozen for each playing occurrence, not a live volume
+    /// change. Store only the desired mode; no worker is opened for settings.
+    pub(crate) fn set_replay_gain(&self, mode: Mode) {
+        self.replay_gain.set(mode);
+    }
+
+    pub(crate) fn open_server_buffer(&mut self, path: PathBuf) {
+        self.open_files(vec![path], FileOrigin::ServerBuffer);
+    }
+
     pub fn open(&mut self, path: impl Into<PathBuf>) {
         self.open_candidates(vec![path.into()]);
     }
 
     /// Try the first selection, then skip unreadable files in the requested order.
     pub fn open_candidates(&mut self, paths: Vec<PathBuf>) {
+        self.open_files(paths, FileOrigin::OnDevice);
+    }
+
+    fn open_files(&mut self, paths: Vec<PathBuf>, origin: FileOrigin) {
         let Some(path) = paths.first().cloned() else {
             return;
         };
@@ -169,7 +192,7 @@ impl LocalAudio {
         self.sent_queue_modes = None;
         self.snapshot = initial_snapshot(path);
         self.snapshot.loading = true;
-        self.send(Command::Open(self.file_revision, paths));
+        self.send(Command::Open(self.file_revision, paths, origin));
     }
 
     pub(crate) fn open_queue(&mut self, session: QueueSession, start_paused: bool) {
@@ -374,7 +397,7 @@ impl LocalAudio {
     }
 
     fn send(&mut self, command: Command) {
-        if let Command::Open(id, _) | Command::OpenQueue(id, ..) | Command::StopGeneration(id) =
+        if let Command::Open(id, ..) | Command::OpenQueue(id, ..) | Command::StopGeneration(id) =
             &command
         {
             self.requested_revision.store(*id, Ordering::Release);
@@ -413,6 +436,7 @@ impl LocalAudio {
             #[cfg(target_os = "android")]
             let wake = self.wake.clone();
             let eq = self.equalizer.clone();
+            let replay_gain = self.replay_gain.clone();
             let gapless = self.gapless_enabled;
             let epoch = Arc::clone(&self.handoff_epoch);
             let requested_revision = Arc::clone(&self.requested_revision);
@@ -424,6 +448,7 @@ impl LocalAudio {
                         rx,
                         tx,
                         eq,
+                        replay_gain,
                         gapless,
                         epoch,
                         requested_revision,
@@ -431,7 +456,7 @@ impl LocalAudio {
                         wake,
                     );
                     #[cfg(not(target_os = "android"))]
-                    audio_worker(rx, tx, eq, gapless, epoch, requested_revision);
+                    audio_worker(rx, tx, eq, replay_gain, gapless, epoch, requested_revision);
                 })
             {
                 self.failed(format!("Couldn’t start local audio: {e}"));
@@ -483,8 +508,106 @@ impl Drop for Worker {
     }
 }
 
+#[derive(Clone, Default)]
+struct ReplayControl(Arc<AtomicU8>);
+
+impl ReplayControl {
+    fn set(&self, mode: Mode) {
+        let value = match mode {
+            Mode::Off => 0,
+            Mode::Track => 1,
+            Mode::Album => 2,
+        };
+        self.0.store(value, Ordering::Release);
+    }
+
+    fn factor(&self, values: ReplayFactors) -> f32 {
+        match self.0.load(Ordering::Acquire) {
+            1 => values.track,
+            2 => values.album,
+            _ => 1.0,
+        }
+    }
+}
+
+/// Prepared on the disk/decoder worker. The callback reads an atomic choice
+/// but never parses a FLAC tag or calculates a dB conversion.
+#[derive(Clone, Copy, Debug)]
+struct ReplayFactors {
+    track: f32,
+    album: f32,
+}
+
+impl Default for ReplayFactors {
+    fn default() -> Self {
+        Self {
+            track: 1.0,
+            album: 1.0,
+        }
+    }
+}
+
+impl ReplayFactors {
+    fn from_tags(tags: Tags) -> Self {
+        Self {
+            track: tags.multiplier(Mode::Track),
+            album: tags.multiplier(Mode::Album),
+        }
+    }
+
+    fn from_file(file: &mut File) -> Self {
+        Self::from_tags(replay_gain::read_flac_file(file))
+    }
+}
+
+fn apply_replay_gain(sample: f32, factor: f32) -> f32 {
+    if factor == 1.0 {
+        sample
+    } else {
+        sample * factor
+    }
+}
+
+// Keep normalization inside the source, separate from the outgoing/incoming
+// sink volumes used for crossfade and from the downstream EQ and mixer.
+struct TrackGain<S> {
+    source: S,
+    factor: f32,
+}
+
+impl<S: Source> Iterator for TrackGain<S> {
+    type Item = f32;
+    fn next(&mut self) -> Option<f32> {
+        self.source
+            .next()
+            .map(|sample| apply_replay_gain(sample, self.factor))
+    }
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.source.size_hint()
+    }
+}
+
+impl<S: Source> Source for TrackGain<S> {
+    fn current_span_len(&self) -> Option<usize> {
+        self.source.current_span_len()
+    }
+    fn channels(&self) -> u16 {
+        self.source.channels()
+    }
+    fn sample_rate(&self) -> u32 {
+        self.source.sample_rate()
+    }
+    fn total_duration(&self) -> Option<Duration> {
+        self.source.total_duration()
+    }
+    fn try_seek(&mut self, pos: Duration) -> Result<(), rodio::source::SeekError> {
+        self.source.try_seek(pos)
+    }
+}
+
 struct Prepared {
     source: Decoder<BufReader<File>>,
+    replay_factors: ReplayFactors,
     info: AudioSnapshot,
     offset: Duration,
 }
@@ -536,6 +659,8 @@ struct GaplessOpen {
 struct Engine {
     revision: u64,
     snap: AudioSnapshot,
+    origin: FileOrigin,
+    replay_gain: ReplayControl,
     active: Option<Deck>,
     blend: Option<Blend>,
     prepared: Option<Prepared>,
@@ -596,7 +721,7 @@ fn initial_snapshot(path: PathBuf) -> AudioSnapshot {
     }
 }
 
-fn prepare(path: PathBuf) -> Result<Prepared, String> {
+fn prepare(path: PathBuf, origin: FileOrigin) -> Result<Prepared, String> {
     let format = format_for(&path).ok_or("Choose an MP3 or FLAC file.")?;
     // Typed and drag/drop paths share one identity with the canonical library index.
     let path = fs::canonicalize(path).map_err(|e| format!("Couldn’t find the file: {e}"))?;
@@ -604,7 +729,12 @@ fn prepare(path: PathBuf) -> Result<Prepared, String> {
     if !metadata.is_file() {
         return Err("Choose a regular MP3 or FLAC file.".into());
     }
-    let file = File::open(&path).map_err(|e| format!("Couldn’t open the file: {e}"))?;
+    let mut file = File::open(&path).map_err(|e| format!("Couldn’t open the file: {e}"))?;
+    let replay_factors = if format == "FLAC" && origin == FileOrigin::OnDevice {
+        ReplayFactors::from_file(&mut file)
+    } else {
+        ReplayFactors::default()
+    };
     let source = Decoder::try_from(file).map_err(|e| format!("Couldn’t decode the file: {e}"))?;
     let mut info = initial_snapshot(path);
     info.format = format.into();
@@ -615,6 +745,7 @@ fn prepare(path: PathBuf) -> Result<Prepared, String> {
     Ok(Prepared {
         info,
         source,
+        replay_factors,
         offset: Duration::ZERO,
     })
 }
@@ -659,11 +790,16 @@ impl Engine {
                 Arc::clone(segment),
                 p.offset,
                 Arc::clone(&self.handoff_epoch),
+                self.replay_gain.clone(),
             );
             sink.append(Equalized::new(continuous, eq.clone(), true));
         } else {
             let is_flac = info.format == "FLAC";
-            sink.append(Equalized::new(p.source, eq.clone(), is_flac));
+            let normalized = TrackGain {
+                source: p.source,
+                factor: self.replay_gain.factor(p.replay_factors),
+            };
+            sink.append(Equalized::new(normalized, eq.clone(), is_flac));
         }
         Ok(Deck {
             sink,
@@ -714,7 +850,13 @@ impl Engine {
         self.snap.crossfading = false;
     }
 
-    fn open(&mut self, revision: u64, candidates: Vec<PathBuf>, eq: &EqControl) {
+    fn open(
+        &mut self,
+        revision: u64,
+        candidates: Vec<PathBuf>,
+        origin: FileOrigin,
+        eq: &EqControl,
+    ) {
         if self.requested_revision.load(Ordering::Acquire) != revision {
             return;
         }
@@ -739,10 +881,11 @@ impl Engine {
             return;
         };
         self.revision = revision;
+        self.origin = origin;
         self.snap = initial_snapshot(first);
         let mut last_error = None;
         for path in candidates {
-            match prepare(path) {
+            match prepare(path, self.origin) {
                 Ok(p) => match self.deck(p, eq, 1.) {
                     Ok(deck) => {
                         if self.requested_revision.load(Ordering::Acquire) != revision {
@@ -835,7 +978,7 @@ impl Engine {
             .as_ref()
             .and_then(|queue| queue.path(selection))
             .ok_or("This occurrence no longer belongs to the local queue.")?;
-        let mut prepared = prepare(path.to_owned())?;
+        let mut prepared = prepare(path.to_owned(), FileOrigin::OnDevice)?;
         prepared.info.occurrence = Some(selection);
         Ok(prepared)
     }
@@ -993,6 +1136,7 @@ impl Engine {
         }
         self.stop();
         self.revision = revision;
+        self.origin = FileOrigin::OnDevice;
         let plan = queue.start_plan();
         let restore = queue.current();
         let restore_position = if use_saved_position {
@@ -1337,7 +1481,7 @@ impl Engine {
             return;
         }
         while let Some(path) = self.queued.pop_front() {
-            match prepare(path) {
+            match prepare(path, self.origin) {
                 Ok(p) => {
                     self.prepared = Some(p);
                     break;
@@ -1464,7 +1608,7 @@ impl Engine {
             self.snap.sequence = sequence;
         } else if play && let Some(path) = self.snap.path.clone() {
             self.snap.position = Duration::ZERO;
-            match prepare(path).and_then(|p| self.deck(p, eq, 1.)) {
+            match prepare(path, self.origin).and_then(|p| self.deck(p, eq, 1.)) {
                 Ok(deck) => self.activate(deck, self.snap.sequence.wrapping_add(1), true),
                 Err(e) => self.snap.error = Some(e),
             }
@@ -1645,6 +1789,7 @@ fn audio_worker(
     #[cfg(not(target_os = "android"))] updates: Sender<WorkerUpdate>,
     #[cfg(target_os = "android")] updates: std::sync::Arc<std::sync::Mutex<Option<WorkerUpdate>>>,
     eq: EqControl,
+    replay_gain: ReplayControl,
     gapless_enabled: bool,
     handoff_epoch: Arc<AtomicU64>,
     requested_revision: Arc<AtomicU64>,
@@ -1652,6 +1797,7 @@ fn audio_worker(
     #[cfg(target_os = "android")] wake: Option<rune::Waker>,
 ) {
     let mut e = Engine {
+        replay_gain,
         gapless_enabled,
         handoff_epoch,
         requested_revision,
@@ -1706,7 +1852,7 @@ fn audio_worker(
         };
         e.reconcile_gapless(invalidate);
         e.keep_pcm_off_callback();
-        if matches!(&command, Ok(Command::Open(id, _) | Command::OpenQueue(id, ..))
+        if matches!(&command, Ok(Command::Open(id, ..) | Command::OpenQueue(id, ..))
             if *id != e.requested_revision.load(Ordering::Acquire))
         {
             continue;
@@ -1718,9 +1864,10 @@ fn audio_worker(
         );
         #[cfg(target_os = "android")]
         let command = match command {
-            Ok(Command::Open(id, ref paths)) if !session.begin() => {
+            Ok(Command::Open(id, ref paths, origin)) if !session.begin() => {
                 e.stop();
                 e.revision = id;
+                e.origin = origin;
                 e.snap = paths
                     .first()
                     .cloned()
@@ -1780,7 +1927,7 @@ fn audio_worker(
             }
             #[cfg(target_os = "android")]
             Ok(Command::SeekCurrent(target)) => e.seek(e.key(), target),
-            Ok(Command::Open(id, paths)) => e.open(id, paths, &eq),
+            Ok(Command::Open(id, paths, origin)) => e.open(id, paths, origin, &eq),
             Ok(Command::OpenQueue(id, queue, paused, modes)) => {
                 e.open_queue(id, queue, paused, modes, &eq)
             }
@@ -1912,6 +2059,37 @@ mod tests {
             16
         );
         assert_eq!(android_audio_interval(None, sec(0), false, false), 250);
+    }
+
+    #[test]
+    fn replay_gain_unity_is_exact_and_fixed_gain_seeks_without_changing_it() {
+        use rodio::buffer::SamplesBuffer;
+        let mut off = TrackGain {
+            source: SamplesBuffer::new(1, 1_000, vec![-0.0, 0.125, -0.25, 0.5]),
+            factor: 1.0,
+        };
+        assert_eq!(off.next().unwrap().to_bits(), (-0.0_f32).to_bits());
+        assert_eq!(off.next(), Some(0.125));
+        let mut attenuated = TrackGain {
+            source: SamplesBuffer::new(1, 1_000, vec![-0.5, 0.125, -0.25, 0.5]),
+            factor: 0.5,
+        };
+        assert_eq!(attenuated.next(), Some(-0.25));
+        attenuated.try_seek(Duration::from_millis(2)).unwrap();
+        assert_eq!(attenuated.next(), Some(-0.125));
+    }
+
+    #[test]
+    #[ignore = "requires a generated -6 dB ReplayGain-tagged FLAC"]
+    fn only_local_origin_uses_the_tagged_descriptor() {
+        let path = PathBuf::from(std::env::var_os("RUNE_TEST_REPLAYGAIN_FLAC").unwrap());
+        let local = prepare(path.clone(), FileOrigin::OnDevice).unwrap();
+        let remote = prepare(path, FileOrigin::ServerBuffer).unwrap();
+        let mode = ReplayControl::default();
+        assert_eq!(mode.factor(local.replay_factors), 1.0);
+        mode.set(Mode::Track);
+        assert!((mode.factor(local.replay_factors) - 0.501_187).abs() < 0.000_01);
+        assert_eq!(mode.factor(remote.replay_factors), 1.0);
     }
 
     #[test]

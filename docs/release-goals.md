@@ -46,7 +46,15 @@ The shared playback worker must join compatible on-device FLAC pairs without a n
 - [x] Native Linux: Standard showed measurable added gaps; mixed-rate FLAC kept playing through ordinary fallback. Stop before the first boundary emitted no samples from the staged next track. The earlier one-tap shuffle scenario still passed.
 - [ ] Android and other output systems: verify the same shared worker on the actual platform. Test playback readiness, screen-off transitions and Stop before any APK release claim.
 
-## 5. Official Spotify controls, independent of Sillypee's audio engine
+## 5. Local FLAC ReplayGain
+
+Settings → Playback → Volume normalization offers Off, Track, and Album by profile. Read existing gain and peak tags only; do not rewrite files, silence invalid tags, or modify Spotify or OpenSubsonic playback.
+
+- [x] Native Linux: Off preserved the input, Track matched two different levels, Album preserved the 4:1 contrast, and a reported peak limited boost. The incoming Gapless track used its own factor without a frame offset; Crossfade kept both normalized levels and overlapped the tones. See the [native acceptance setup](../qa/streaming/README.md#native-local-flac-replaygain).
+- [x] Test narrow Settings layout and keyboard activation, legacy settings migration, persistence, and existing transition controls.
+- [ ] Android and other outputs: verify a real signed build on each platform, particularly screen-off and a low-power path; do not infer runtime or battery behavior from shared source.
+
+## 6. Official Spotify controls, independent of Sillypee's audio engine
 
 Current behavior: the personal Spotify Library shelf uses Spotify sign-in and sends playback to Spotify. There is no App Remote control yet.
 

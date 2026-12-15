@@ -1,5 +1,6 @@
 //! Profile-scoped, non-secret UI and playback preferences.
 
+use crate::replay_gain::Mode as ReplayGainMode;
 use serde::{Deserialize, Serialize};
 use std::{
     fs::{self, File},
@@ -112,6 +113,7 @@ pub enum TransitionMode {
 pub struct Preferences {
     pub language: Language,
     pub autoplay: bool,
+    pub replay_gain: ReplayGainMode,
     pub crossfade_seconds: u8,
     // None preserves the meaning of existing profiles without migrating unrelated preferences.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -134,6 +136,7 @@ impl Default for Preferences {
         Self {
             language: Language::English,
             autoplay: true,
+            replay_gain: ReplayGainMode::Off,
             crossfade_seconds: 0,
             transition_mode: None,
             shuffle_on_library: false,
@@ -334,6 +337,29 @@ mod tests {
     }
 
     #[test]
+    fn normalization_defaults_off_and_round_trips_snake_case() {
+        let legacy: Preferences = serde_json::from_str(r#"{"autoplay":false}"#).unwrap();
+        assert_eq!(legacy.replay_gain, ReplayGainMode::Off);
+        let temp = tempfile::tempdir().unwrap();
+        for (choice, value) in [
+            (ReplayGainMode::Off, "off"),
+            (ReplayGainMode::Track, "track"),
+            (ReplayGainMode::Album, "album"),
+        ] {
+            let p = Preferences {
+                replay_gain: choice,
+                ..legacy.clone()
+            };
+            p.save_in(temp.path()).unwrap();
+            let saved: serde_json::Value =
+                serde_json::from_slice(&fs::read(temp.path().join(FILE)).unwrap()).unwrap();
+            assert_eq!(saved["settings"]["replay_gain"], value);
+            assert_eq!(Preferences::load_in(temp.path()).unwrap(), p);
+        }
+        assert!(serde_json::from_str::<Preferences>(r#"{"replay_gain":"unknown"}"#).is_err());
+    }
+
+    #[test]
     fn transitions_preserve_legacy_crossfade_and_remember_its_length() {
         use TransitionMode::*;
         let mut p: Preferences = serde_json::from_str(r#"{"crossfade_seconds":8}"#).unwrap();
@@ -360,6 +386,7 @@ mod tests {
         let wanted = Preferences {
             language: Language::Spanish,
             autoplay: false,
+            replay_gain: ReplayGainMode::Album,
             crossfade_seconds: 7,
             transition_mode: Some(TransitionMode::Gapless),
             shuffle_on_library: true,

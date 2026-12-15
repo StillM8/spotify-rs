@@ -204,6 +204,7 @@ impl State {
         };
         self.local_audio
             .configure_eq(eq, self.preferences.lossless_bypass);
+        self.local_audio.set_replay_gain(self.preferences.replay_gain);
         self.transport.set_autoplay(self.preferences.autoplay);
         self.transport
             .set_crossfade_seconds(self.preferences.active_crossfade_seconds());

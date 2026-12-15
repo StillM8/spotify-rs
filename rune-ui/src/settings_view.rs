@@ -5,6 +5,7 @@ use crate::{
         Bitrate, EqualizerPreset, Language, LibraryDisplay, MAX_CROSSFADE_SECONDS, Preferences,
         StartupPage, TransitionMode, WindowMode, ZOOM_STEPS,
     },
+    replay_gain::Mode as ReplayGainMode,
     state::{Page, State},
     view::{c, label},
 };
@@ -406,9 +407,71 @@ fn crossfade(s: &State, width: f32) -> El {
         )
 }
 
+fn playback_radio(
+    key: impl Into<String>,
+    title: &str,
+    description: &str,
+    active: bool,
+    click: impl Fn(&mut State) + 'static,
+) -> El {
+    const PEACH: u32 = 0xffc394;
+    motion::feedback(
+        row().key(key.into())
+            .role("radio").label(title).checked(active)
+            .focusable(true).focus_ring(2., 1., c(WHITE))
+            .w_full().center_y().gap(11.).px(11.).py(9.)
+            .min_h(52.).radius(9.)
+            .fill(c(if active { 0x2a2020 } else { 0x1b191d }))
+            .hover(c(if active { 0x342725 } else { 0x262328 }))
+            .border(1., c(if active { 0x73503e } else { BORDER }))
+            .motion(motion::PAINT)
+            .child(el().size(16., 16.).radius(8.).border(1., c(if active { PEACH } else { COPY }))
+                .center().child(el().size(6., 6.).radius(3.).fill(c(PEACH)).opacity(if active { 1. } else { 0. })))
+            .child(col().grow(1.).min_w(0.).gap(2.)
+                .child(label(title, 14., 670., if active { PEACH } else { WHITE }).wrap())
+                .child(label(description, 12., 490., COPY).wrap()))
+            .on_press(click),
+    )
+}
+
+fn volume_normalization(s: &State) -> El {
+    use ReplayGainMode::*;
+    let l = s.preferences.language;
+    let current = s.preferences.replay_gain;
+    let heading = l.tr("Volume normalization", "Normalización de volumen");
+    let mut options = col().w_full().gap(7.).role("radiogroup").label(heading);
+    for (key, mode, title, description) in [
+        ("settings-replaygain-off", Off, l.tr("Off", "Desactivada"),
+            l.tr("Keep each track at its original loudness.", "Mantiene la sonoridad original de cada pista.")),
+        ("settings-replaygain-track", Track, l.tr("Track", "Pista"),
+            l.tr("Match loudness song by song.", "Iguala la sonoridad pista por pista.")),
+        ("settings-replaygain-album", Album, l.tr("Album", "Álbum"),
+            l.tr("Keep the balance between tracks on an album.", "Mantiene el equilibrio entre las pistas de un álbum.")),
+    ] {
+        options = options.child(playback_radio(key, title, description, current == mode, move |s| {
+            if s.preferences.replay_gain != mode {
+                s.preferences.replay_gain = mode;
+                s.save_preferences();
+            }
+        }));
+    }
+    let hint = match current {
+        Off => l.tr("Changes apply starting with the next track.", "Los cambios se aplican a partir de la siguiente pista."),
+        Track => l.tr("Peak tags, when present, limit boosts. Changes start with the next track.", "Las etiquetas de pico, si existen, limitan la amplificación. El cambio empieza en la siguiente pista."),
+        Album => l.tr("If album gain is missing, use track gain when available. Changes start with the next track.", "Si falta la ganancia del álbum, se usa la de la pista si está disponible. El cambio empieza en la siguiente pista."),
+    };
+    col().key("settings-volume-normalization").w_full().gap(7.)
+        .child(section(heading))
+        .child(label(
+            l.tr("Only for tagged local FLAC. Untagged files play unchanged. Files are never rewritten.", "Solo para FLAC locales con etiquetas. Los archivos sin etiquetas se reproducen sin cambios y nunca se reescriben."),
+            12., 490., COPY,
+        ).wrap())
+        .child(options)
+        .child(note(hint).key("settings-replaygain-hint"))
+}
+
 fn track_transitions(s: &State, width: f32) -> El {
     use TransitionMode::*;
-    const PEACH: u32 = 0xffc394;
     let l = s.preferences.language;
     let current = s.preferences.transition_mode();
     let heading = l.tr("Track transitions", "Transición entre pistas");
@@ -418,29 +481,18 @@ fn track_transitions(s: &State, width: f32) -> El {
         ("gapless", Gapless, l.tr("Gapless", "Sin pausas"), l.tr("No added silence or overlap.", "No añade silencios ni superpone pistas.")),
         ("crossfade", Crossfade, l.tr("Crossfade", "Fundido"), l.tr("Blend the end of one track into the next.", "Mezcla el final de una pista con el inicio de la siguiente.")),
     ] {
-        let active = current == mode;
-        options = options.child(motion::feedback(
-            row().key(format!("settings-transition-{id}"))
-                .role("radio").label(title).checked(active)
-                .focusable(true).focus_ring(2., 1., c(WHITE))
-                .w_full().center_y().gap(11.).px(11.).py(9.)
-                .min_h(52.).radius(9.)
-                .fill(c(if active { 0x2a2020 } else { 0x1b191d }))
-                .hover(c(if active { 0x342725 } else { 0x262328 }))
-                .border(1., c(if active { 0x73503e } else { BORDER }))
-                .motion(motion::PAINT)
-                .child(el().size(16., 16.).radius(8.).border(1., c(if active { PEACH } else { COPY }))
-                    .center().child(el().size(6., 6.).radius(3.).fill(c(PEACH)).opacity(if active { 1. } else { 0. })))
-                .child(col().grow(1.).min_w(0.).gap(2.)
-                    .child(label(title, 14., 670., if active { PEACH } else { WHITE }).wrap())
-                    .child(label(description, 12., 490., COPY).wrap()))
-                .on_press(move |s: &mut State| {
-                    s.scrub = None;
-                    if s.preferences.transition_mode() != mode {
-                        s.preferences.set_transition_mode(mode);
-                        s.save_preferences();
-                    }
-                }),
+        options = options.child(playback_radio(
+            format!("settings-transition-{id}"),
+            title,
+            description,
+            current == mode,
+            move |s: &mut State| {
+                s.scrub = None;
+                if s.preferences.transition_mode() != mode {
+                    s.preferences.set_transition_mode(mode);
+                    s.save_preferences();
+                }
+            },
         ));
     }
     let panel = col().w_full().gap(7.)
@@ -464,6 +516,7 @@ fn playback(s: &State, width: f32) -> El {
     let p = &s.preferences;
     let l = p.language;
     panel("settings-playback-panel")
+        .child(volume_normalization(s))
         .child(track_transitions(s, width))
         .child(section(l.tr("Local playback", "Reproducción local")))
         .child(setting(width, l.tr("Autoplay", "Reproducción automática"),
@@ -481,7 +534,7 @@ fn playback(s: &State, width: f32) -> El {
                 ("vocal", l.tr("Vocal", "Voz"), EqualizerPreset::Vocal),
             ], |p, v| p.equalizer = v)))
         .child(setting(width, l.tr("Bypass EQ for FLAC", "Omitir EQ para FLAC"),
-            l.tr("Skip Sillypee’s EQ on lossless files. Crossfade and the system mixer can still alter output.", "Omite el EQ de Sillypee en archivos sin pérdidas. El fundido y el mezclador aún pueden alterar la salida."),
+            l.tr("Skip Sillypee’s EQ on lossless files. Normalization, crossfade, and the system mixer can still alter output.", "Omite el EQ de Sillypee en archivos sin pérdidas. La normalización, el fundido y el mezclador aún pueden alterar la salida."),
             switch(l, "settings-lossless", p.lossless_bypass, |p, v| p.lossless_bypass = v)))
         .child(section(l.tr("Spotify Premium", "Spotify Premium")))
         .child(setting(width, l.tr("Streaming quality", "Calidad de transmisión"),

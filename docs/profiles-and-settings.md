@@ -42,7 +42,7 @@ to these services, only the search text you choose to submit.
 | Area | What it changes |
 | --- | --- |
 | Display | English or Spanish for navigation, profiles, search, and Settings; cover shelf or list for playlists; 85–130% interface zoom; reduced artwork motion. Imported titles and credits are not translated. |
-| Playback | Local library autoplay, initial local shuffle, local track transitions (Standard, Gapless, or adjustable Crossfade), live Flat/Warm/Bright/Vocal EQ, and optional FLAC bypass of Sillypee's EQ. The bypass does not promise that your OS or output device is bit-perfect. |
+| Playback | Local library autoplay, initial local shuffle, local track transitions (Standard, Gapless, or adjustable Crossfade), tagged FLAC volume normalization, live Flat/Warm/Bright/Vocal EQ, and optional FLAC bypass of Sillypee's EQ. The bypass does not promise that your OS or output device is bit-perfect. |
 | Spotify quality | 96/160/320 kbps presets for the next native Premium player startup. Auto uses the default, not an adaptive stream. Sillypee does not offer Spotify Lossless, Spotify Canvas, or video playback. |
 | Privacy & storage | The current profile's library/download usage, private listening controls, and portable profile cards. |
 | Connection | A direct connection by default, or an explicitly configured HTTPS proxy origin for your OpenSubsonic HTTPS source. No proxy credentials are stored; reconnect after changing it. Loopback HTTP test sources stay direct. |
@@ -69,6 +69,12 @@ Open **Settings → Playback → Track transitions**:
 - **Crossfade** blends consecutive local tracks over 1–12 seconds, with shorter overlaps for short tracks. Changing modes keeps your last fade length. Existing profiles with a nonzero fade remain on Crossfade until changed.
 
 These options do not blend or stitch Spotify or individual OpenSubsonic streams. Unreadable local bookmarks are skipped in queue order; no genre weighting is used.
+
+## Match track loudness without changing the files
+
+In **Settings → Playback → Volume normalization**, pick **Off** (the default), **Track** for mixed playlists, or **Album** to use the album’s shared gain and peak when available. A file without usable album gain can use its Track tags instead. The setting is saved per profile and takes effect on the next track rather than restarting the current one.
+
+Sillypee reads existing ReplayGain tags in local FLAC files without analyzing audio or writing back to them. If there is no usable gain, playback stays unchanged. Boosts are capped at +12 dB and may be limited further by the matching peak tag. A missing or invalid peak does not permit a boost. This is not a true-peak limiter and does not guarantee that EQ or your operating system cannot clip later. MP3, Spotify and server playback are unaffected. An authorized file explicitly added to and played from the local library is treated as an on-device file.
 
 ## Let someone view your profile
 

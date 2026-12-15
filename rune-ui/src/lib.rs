@@ -40,6 +40,7 @@ mod queue_order;
 mod queue_session;
 mod queue_runtime;
 mod queue_view;
+mod replay_gain;
 mod row_actions;
 mod search_view;
 mod server;
@@ -165,6 +166,18 @@ pub fn start() {
             ("settings-gapless", |s| {
                 s.demo = true;
                 s.preferences.set_transition_mode(preferences::TransitionMode::Gapless);
+                s.settings_tab = settings_view::SettingsTab::Playback;
+                s.navigate(state::Page::Settings);
+            }),
+            ("settings-replaygain-track", |s| {
+                s.demo = true;
+                s.preferences.replay_gain = replay_gain::Mode::Track;
+                s.settings_tab = settings_view::SettingsTab::Playback;
+                s.navigate(state::Page::Settings);
+            }),
+            ("settings-replaygain-album", |s| {
+                s.demo = true;
+                s.preferences.replay_gain = replay_gain::Mode::Album;
                 s.settings_tab = settings_view::SettingsTab::Playback;
                 s.navigate(state::Page::Settings);
             }),
@@ -758,6 +771,10 @@ mod navigation_tests {
         let mut rt = Runtime::new(s, view::render, (1140.0, 760.0), env);
         rt.frame(0.);
         use preferences::TransitionMode::*;
+        rt.wheel(500., 510., -255.);
+        for _ in 0..35 {
+            rt.frame(1. / 60.);
+        }
         assert!(rt.find("settings-crossfade").is_none());
         click(&mut rt, "settings-transition-crossfade");
         assert_eq!(rt.state.preferences.active_crossfade_seconds(), 5);
@@ -785,6 +802,10 @@ mod navigation_tests {
         let mut rt = Runtime::new(s, view::render, (320., 700.), Env::new(true, 1.0));
         rt.set_touch_controls(true);
         rt.frame(0.);
+        rt.wheel(160., 430., -280.);
+        for _ in 0..35 {
+            rt.frame(1. / 60.);
+        }
         click(&mut rt, "settings-transition-gapless");
         assert_eq!(rt.state.preferences.transition_mode(), preferences::TransitionMode::Gapless);
         for id in ["standard", "gapless", "crossfade"] {
@@ -794,6 +815,58 @@ mod navigation_tests {
         }
         click(&mut rt, "settings-transition-crossfade");
         assert!(rt.find("settings-crossfade").is_some());
+    }
+
+    #[test]
+    fn replay_gain_defaults_off_and_all_modes_are_reachable_at_phone_width() {
+        use replay_gain::Mode;
+        let mut state = State::new();
+        state.demo = true;
+        state.navigate(Page::Settings);
+        state.settings_tab = settings_view::SettingsTab::Playback;
+        let mut rt = Runtime::new(state, view::render, (320., 700.), Env::new(true, 1.0));
+        rt.set_touch_controls(true);
+        rt.set_system_reduced_motion(true);
+        rt.frame(0.);
+        assert_eq!(rt.state.preferences.replay_gain, Mode::Off);
+        for (id, mode) in [("track", Mode::Track), ("album", Mode::Album), ("off", Mode::Off)] {
+            let key = format!("settings-replaygain-{id}");
+            let (x, y) = rt.find(&key).unwrap();
+            assert!((10. ..310.).contains(&x) && (80. ..635.).contains(&y), "{key} at {x},{y}");
+            click(&mut rt, &key);
+            assert_eq!(rt.state.preferences.replay_gain, mode);
+        }
+        assert!(rt.find("settings-transition-gapless").is_some());
+        assert!(rt.reduced_motion());
+    }
+
+    #[test]
+    fn replay_gain_options_activate_by_keyboard_without_starting_audio() {
+        use replay_gain::Mode;
+        let mut state = State::new();
+        state.demo = true;
+        state.navigate(Page::Settings);
+        state.settings_tab = settings_view::SettingsTab::Playback;
+        let mut rt = Runtime::new(state, view::render, (1120., 800.), Env::new(true, 1.0));
+        rt.frame(0.);
+        let focused = |rt: &Runtime<State>| {
+            rt.elements()
+                .iter()
+                .any(|el| el.key.as_deref() == Some("settings-replaygain-track") && el.focused)
+        };
+        for _ in 0..rt.elements().iter().filter(|el| el.focusable).count() + 1 {
+            if focused(&rt) {
+                break;
+            }
+            rt.key(KeyEvent::from(Key::Tab));
+            rt.frame(0.);
+        }
+        assert!(focused(&rt));
+        rt.key(KeyEvent::from(Key::Text(" ".into())));
+        rt.key_up(KeyEvent::from(Key::Text(" ".into())));
+        rt.frame(1. / 60.);
+        assert_eq!(rt.state.preferences.replay_gain, Mode::Track);
+        assert!(!rt.state.local_audio.snapshot().playing);
     }
 
     #[test]
