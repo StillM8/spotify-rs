@@ -2,8 +2,9 @@
 use crate::{
     local_audio::PlaybackRate,
     motion, navigation,
+    signal_deck::{panel_surface, UTILITY_ACTIVE, UTILITY_HOVER, UTILITY_SURFACE},
     state::State,
-    view::{ACCENT, BG, MUTED, PRIMARY, c, display, feedback, label, smoky_glass},
+    view::{ACCENT, BG, MUTED, PRIMARY, c, display, feedback, label, LINE},
 };
 use rune::{Anim, El, ScrollSpec, Transition, Tx, col, el, row};
 
@@ -82,9 +83,9 @@ fn button(key: &str, accessible: &str, text: &str, active: bool, action: impl Fn
     feedback(el().key(key).role("button").label(accessible)
         .focusable(true).press_on_return().min_w(44.).min_h(44.).h(44.).px(6.).center()
         .radius(10.)
-        .fill(c(if active { 0x674538 } else { 0x382c39 }))
-        .hover(c(if active { 0x785346 } else { 0x4a3a49 }))
-        .border(1., c(if active { ACCENT } else { 0x624b5d }))
+        .fill(c(if active { UTILITY_ACTIVE } else { UTILITY_SURFACE }))
+        .hover(c(UTILITY_HOVER))
+        .border(1., c(if active { ACCENT } else { LINE }))
         .motion(motion::PAINT)
         .child(label(text, 13., 740., PRIMARY).font_features([(*b"tnum", 1)]))
         .on_press(action))
@@ -148,7 +149,7 @@ pub(crate) fn overlay(
         .transition_motion(motion::fade(0.19), Anim::INSTANT);
     if phone {
         panel = panel.child(row().w_full().center().child(
-            el().size(32., 3.).radius(3.).fill(c(0xd8c2da).alpha(0.44)).inert(),
+            el().size(32., 3.).radius(3.).fill(c(ACCENT).alpha(0.44)).inert(),
         ));
     }
     panel = panel.child(row().key("playback-rate-heading").w_full().center_y().gap(6.)
@@ -195,7 +196,7 @@ pub(crate) fn overlay(
             11., 530., MUTED,
         ).wrap().shrink_by(0.));
     }
-    let panel = smoky_glass(panel.child(body), 16., phone || solid)
+    let panel = panel_surface(panel.child(body), 16., phone || solid)
         .absolute(x, y).raise().modal_tx(true, close);
     let backdrop = phone.then(|| {
         el().key("playback-rate-backdrop").size(width, height).absolute(0., 0.)

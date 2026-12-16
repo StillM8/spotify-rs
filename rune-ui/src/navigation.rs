@@ -3,7 +3,7 @@ use crate::motion;
 use crate::{
     backend::Cmd,
     state::{Page, State},
-    view::{ACCENT, BG, CARD, LINE, MUTED, PRIMARY, artwork, c, feedback, label, reveal},
+    view::{ACCENT, BG, CARD, LINE, MUTED, PRIMARY, c, feedback, label, reveal},
 };
 use rune::{
     Anim, Color, El, ScrollSpec, Shape, TextStyle, Transition, col, el, row, text_input,
@@ -35,16 +35,16 @@ fn icon(icon: Icon, color: u32) -> El {
             &[[7.5, 15.], [7.5, 11.], [10.5, 11.], [10.5, 15.]],
         ],
         Icon::Library => &[
-            &[[2.5, 3.], [2.5, 15.]],
-            &[[6., 3.], [6., 15.]],
-            &[[9.5, 3.], [9.5, 15.]],
-            &[[12., 3.5], [16., 14.5]],
+            &[[2.5, 3.5], [15.5, 3.5], [15.5, 14.5], [2.5, 14.5], [2.5, 3.5]],
+            &[[6.5, 3.5], [6.5, 14.5]],
+            &[[3.8, 8.], [5.3, 8.]],
+            &[[3.8, 10.8], [5.3, 10.8]],
         ],
         Icon::Catalog => &[
-            &[[4., 3.], [15., 3.], [15., 15.], [4., 15.], [2.8, 13.8], [2.8, 4.2], [4., 3.]],
-            &[[6., 3.], [6., 15.]],
-            &[[9., 7.], [12.5, 7.]],
-            &[[9., 10.], [12.5, 10.]],
+            &[[3., 3.], [7.3, 3.], [7.3, 7.3], [3., 7.3], [3., 3.]],
+            &[[10.7, 3.], [15., 3.], [15., 7.3], [10.7, 7.3], [10.7, 3.]],
+            &[[3., 10.7], [7.3, 10.7], [7.3, 15.], [3., 15.], [3., 10.7]],
+            &[[10.7, 10.7], [15., 10.7], [15., 15.], [10.7, 15.], [10.7, 10.7]],
         ],
         Icon::Explore => &[
             &[
@@ -193,7 +193,8 @@ fn destination(
         .role("button")
         .label(title)
         .help(title)
-        .focusable(true)
+        .focusable(true).press_on_return()
+        .focus_ring(1., 1., c(ACCENT))
         .h(37.)
         .min_w(36.)
         .px(if show_text { 11. } else { 8. })
@@ -202,11 +203,11 @@ fn destination(
         .center_y()
         .center()
         .fill(if active {
-            c(0x312e2c)
+            c(0x19404a)
         } else {
             Color::TRANSPARENT
         })
-        .hover(c(0x393533))
+        .hover(c(0x233b43))
         .child(icon(mark, fg));
     if show_text {
         btn = btn.child(label(title, 12., 630., fg));
@@ -321,136 +322,167 @@ pub fn search_box(s: &State) -> El {
         )
 }
 
+fn signal_mark(tint: u32, size: f32) -> El {
+    let strokes = [
+        vec![[0.6, 15.], [6.4, 9.2], [8.1, 10.9]],
+        vec![[5.1, 15.9], [11.1, 9.9], [12.8, 11.5]],
+        vec![[9.6, 15.8], [17.5, 7.9]],
+    ];
+    let shape = strokes.into_iter().fold(Shape::new(), |shape, points| {
+        let points: Vec<[f32; 2]> = points.into_iter()
+            .map(|[x, y]| [x * size / 18., y * size / 18. - size / 9.])
+            .collect();
+        shape.stroke(points, size / 10., c(tint))
+    });
+    el().size(size, size).shape(shape)
+}
+
+fn signal_profile(s: &State) -> El {
+    let l = s.preferences.language;
+    let name = &s.profiles.active().name;
+    let initial: String = name.chars().next().unwrap_or('S').to_uppercase().collect();
+    feedback(
+        row().key("top-profile")
+            .role("button")
+            .label(l.tr("Profile", "Perfil"))
+            .help(format!("{}: {name}", l.tr("Profile", "Perfil")))
+            .focusable(true).press_on_return()
+            .focus_ring(1., 1., c(ACCENT))
+            .size(44., 44.)
+            .shrink_by(0.)
+            .center()
+            .radius(12.)
+            .hover(c(0x19333e))
+            .child(
+                row().size(30., 30.)
+                    .center()
+                    .radius(15.)
+                    .fill(c(0x1f3944))
+                    .border(1., c(LINE))
+                    .child(label(initial, 12., 710., PRIMARY).truncate_fade()),
+            )
+            .on_press(|s: &mut State| s.navigate(Page::Profile)),
+    )
+}
+
 pub fn phone_bar(s: &State) -> El {
     let l = s.preferences.language;
     row().key("top-bar").w_full().h(48.).gap(4.).center_y()
-        .child(destination("top-library", l.tr("Library", "Biblioteca"), Icon::Library,
-            s.library_drawer_open, false, |s, tx| toggle_library(s, tx, false))
-            .size(46., 46.).expanded(s.library_drawer_open))
+        .child(signal_mark(ACCENT, 18.))
         .child(label("Sillypee", 19., 740., PRIMARY).grow(1.).min_w(0.).truncate_fade())
         .child(destination("top-search", l.tr("Search", "Buscar"), Icon::Search,
             s.page == Page::Search, false, |s, tx| {
                 s.navigate(Page::Search);
                 tx.focus("query", true);
             }).size(46., 46.))
-        .child(link("top-profile", l.tr("Profile", "Perfil"), Icon::Profile, Page::Profile, s, false)
-            .size(46., 46.))
+        .child(signal_profile(s))
+}
+
+fn primary_section(page: Page) -> Page {
+    match page {
+        Page::Local | Page::Sources | Page::Search => Page::Explore,
+        Page::Liked | Page::Queue => Page::Home,
+        _ => page,
+    }
+}
+
+fn signal_destination(
+    key: &'static str,
+    title: &'static str,
+    glyph: Icon,
+    active: bool,
+    height: f32,
+    handler: impl Fn(&mut State, &mut rune::Tx) + 'static,
+) -> El {
+    let fg = if active { PRIMARY } else { MUTED };
+    let mark = if active { ACCENT } else { MUTED };
+    let mut item = col().key(key)
+        .role("button").label(title).help(title).focusable(true).press_on_return()
+        .min_w(0.).h(height).shrink_by(0.).gap(4.).center().radius(10.)
+        .focus_ring(1., 1., c(ACCENT))
+        .fill(if active { c(0x19343f) } else { Color::TRANSPARENT })
+        .hover(c(0x203941));
+    if active {
+        item = item.child(el().absolute(0., height * 0.29).size(2., height * 0.42)
+            .radius(1.).fill(c(ACCENT)));
+    }
+    feedback(
+        item.child(icon(glyph, mark))
+            .child(label(title, 10., if active { 700. } else { 550. }, fg).truncate_fade())
+            .on_press(handler),
+    )
 }
 
 pub fn phone_tabs(s: &State) -> El {
     let l = s.preferences.language;
-    let here = match s.page {
-        Page::Home | Page::Playlist | Page::Liked | Page::Queue => Some(Page::Home),
-        Page::Explore | Page::Local | Page::Sources | Page::Search => Some(Page::Explore),
-        Page::Catalog => Some(Page::Catalog),
-        _ => None,
+    let here = match primary_section(s.page) {
+        Page::Catalog => Page::Explore,
+        Page::Playlist => Page::Home,
+        page => page,
     };
-    let tabs = [
+    let mut bar = row().key("phone-tabs").w_full().h(PHONE_TABS_HEIGHT).shrink_by(0.)
+        .gap(4.).padding(4.).center_y().fill(c(BG));
+    for (key, title, glyph, page) in [
         ("home", l.tr("Home", "Inicio"), Icon::Home, Page::Home),
         ("explore", l.tr("Explore", "Explorar"), Icon::Explore, Page::Explore),
-        ("catalog", l.tr("Catalog", "Catálogo"), Icon::Catalog, Page::Catalog),
-    ];
-    let mut bar = row().key("phone-tabs").w_full().h(PHONE_TABS_HEIGHT).shrink_by(0.)
-        .gap(5.).padding(4.).center_y().radius(15.).fill(c(0x141416)).border(1., c(LINE));
-    for (key, title, glyph, page) in tabs {
-        let active = here == Some(page);
-        let fg = if active { ACCENT } else { 0xcac6c4 };
-        bar = bar.child(feedback(
-            col().key(key).role("button").label(title).focusable(true)
-                .grow(1.).min_w(0.).h(47.).gap(3.).center().radius(11.)
-                .fill(if active { c(0x30231e) } else { Color::TRANSPARENT })
-                .hover(c(0x292526)).child(icon(glyph, fg))
-                .child(label(title, 11., if active { 720. } else { 580. }, fg))
-                .on_press(move |s: &mut State| s.navigate(page)),
-        ));
+    ] {
+        bar = bar.child(signal_destination(
+            key, title, glyph, !s.library_drawer_open && here == page, 47.,
+            move |s, _| s.navigate(page),
+        ).grow(1.));
     }
-    bar
+    bar.child(
+        signal_destination("top-library", l.tr("Library", "Biblioteca"), Icon::Library,
+            s.library_drawer_open, 47., |s, tx| toggle_library(s, tx, false))
+            .grow(1.).expanded(s.library_drawer_open),
+    )
 }
 
-pub fn bar(s: &State, width: f32, docked: bool) -> El {
+pub const SIGNAL_RAIL_WIDTH: f32 = 76.;
+
+pub fn signal_rail(s: &State, docked: bool) -> El {
     let l = s.preferences.language;
-    let library_open = if docked {
-        s.preferences.library_sidebar_open
-    } else {
-        s.library_drawer_open
+    let open = if docked { s.preferences.library_sidebar_open } else { s.library_drawer_open };
+    let here = primary_section(s.page);
+    let nav = |key, title, glyph, page| {
+        signal_destination(key, title, glyph, here == page, 54.,
+            move |s, _| s.navigate(page)).w_full()
     };
-    let wide = width >= 900.;
-    let very_small = width < 630.;
-    let brand = row().gap(7.).center_y().child(artwork(28., 1));
-    let brand = if wide {
-        brand.child(label("Sillypee", 15., 740., PRIMARY))
-    } else {
-        brand
-    };
-    row()
-        .key("top-bar")
-        .w_full()
-        .h(46.)
-        .gap(if very_small { 3. } else { 8. })
-        .center_y()
+    let library = signal_destination(
+        "top-library", l.tr("Library", "Biblioteca"), Icon::Library, open, 54.,
+        move |s, tx| toggle_library(s, tx, docked),
+    ).w_full().expanded(open);
+    let choices = col().w_full().gap(6.)
+        .child(nav("home", l.tr("Home", "Inicio"), Icon::Home, Page::Home))
+        .child(nav("explore", l.tr("Explore", "Explorar"), Icon::Explore, Page::Explore))
+        .child(nav("catalog", l.tr("Catalog", "Catálogo"), Icon::Catalog, Page::Catalog))
+        .child(library);
+    col().key("signal-rail").w(SIGNAL_RAIL_WIDTH).h_full().shrink_by(0.)
+        .padding(6.).gap(10.).fill(c(0x0c171f))
+        .child(
+            row().key("rail-mark").w_full().h(52.).shrink_by(0.).center().child(
+                row().size(40., 40.).center().radius(11.).fill(c(ACCENT))
+                    .child(signal_mark(0x14352f, 25.)),
+            ),
+        )
+        .child(col().w_full().grow(1.).min_h(0.).scroll(ScrollSpec::default()).child(choices))
+        .child(nav("top-settings", l.tr("Settings", "Ajustes"), Icon::Settings, Page::Settings))
+}
+
+pub fn bar(s: &State, width: f32, _docked: bool) -> El {
+    let l = s.preferences.language;
+    let search_width = if width >= 950. { 220. } else { 174. };
+    row().key("top-bar").w_full().h(48.).gap(12.).center_y()
         .child(feedback(
-            brand
-                .key("home-brand")
-                .role("button")
-                .label(l.tr("Sillypee home", "Inicio de Sillypee"))
-                .focusable(true)
-                .px(2.)
-                .h(34.)
-                .radius(6.)
+            row().key("home-brand").role("button")
+                .label(l.tr("Sillypee home", "Inicio de Sillypee")).focusable(true).press_on_return()
+                .focus_ring(1., 1., c(ACCENT)).h(38.).center_y().px(3.).radius(7.)
+                .child(label("Sillypee", 23., 740., PRIMARY))
                 .on_press(|s: &mut State| s.navigate(Page::Home)),
         ))
-        .child(link(
-            "home",
-            l.tr("Home", "Inicio"),
-            Icon::Home,
-            Page::Home,
-            s,
-            wide,
-        ))
-        .child(
-            destination(
-                "top-library",
-                l.tr("Library", "Biblioteca"),
-                Icon::Library,
-                library_open,
-                wide,
-                move |s, tx| toggle_library(s, tx, docked),
-            )
-            .expanded(library_open),
-        )
-        .child(link("explore", l.tr("Explore", "Explorar"), Icon::Explore, Page::Explore, s, wide))
-        .child(link(
-            "catalog",
-            l.tr("Catalog", "Catálogo"),
-            Icon::Catalog,
-            Page::Catalog,
-            s,
-            wide,
-        ))
-        .child(search_box(s))
-        .child(
-            link(
-                "top-profile",
-                l.tr("Profile", "Perfil"),
-                Icon::Profile,
-                Page::Profile,
-                s,
-                false,
-            )
-            .help(format!(
-                "{}: {}",
-                l.tr("Profile", "Perfil"),
-                s.profiles.active().name
-            )),
-        )
-        .child(link(
-            "top-settings",
-            l.tr("Settings", "Ajustes"),
-            Icon::Settings,
-            Page::Settings,
-            s,
-            false,
-        ))
+        .child(el().grow(1.).min_w(0.))
+        .child(search_box(s).grow(0.).w(search_width).min_w(search_width).shrink_by(0.))
+        .child(signal_profile(s))
 }
 
 pub fn dock(s: &State) -> El {
@@ -482,9 +514,15 @@ fn panel(s: &State, pane_width: f32, docked: bool) -> El {
             s,
             false,
         ));
+    let mut account_links = None;
     if s.account.is_some() {
-        links = links
-            .child(link(
+        let account_row = pane_width < 304.;
+        let account = if account_row {
+            row().w_full().h(38.).gap(3.).center_y()
+        } else {
+            std::mem::replace(&mut links, row())
+        };
+        let account = account.child(link(
                 "liked",
                 l.tr("Liked songs", "Me gusta"),
                 Icon::Liked,
@@ -508,6 +546,11 @@ fn panel(s: &State, pane_width: f32, docked: bool) -> El {
                 false,
                 |s, _| s.send(Cmd::LoadPlaylists),
             ));
+        if account_row {
+            account_links = Some(account);
+        } else {
+            links = account;
+        }
     }
     links = links.child(destination(
         "sidebar-keys",
@@ -528,7 +571,7 @@ fn panel(s: &State, pane_width: f32, docked: bool) -> El {
         false,
         move |s, tx| close_library(s, tx, docked),
     ));
-    col()
+    let panel = col()
         .key(if docked {
             "library-sidebar"
         } else {
@@ -538,10 +581,14 @@ fn panel(s: &State, pane_width: f32, docked: bool) -> El {
         .radius(12.)
         .padding(8.)
         .gap(5.)
-        .fill(c(0x161616))
+        .fill(c(0x10212a))
         .border(1., c(LINE))
-        .child(links)
-        .child(crate::queue_view::library_shortcuts(s).max_h(120.).scroll(ScrollSpec::default()))
+        .child(links);
+    let panel = match account_links {
+        Some(row) => panel.child(row),
+        None => panel,
+    };
+    panel.child(crate::queue_view::library_shortcuts(s).max_h(120.).scroll(ScrollSpec::default()))
         .child(crate::library_rail::render(s, compact).grow(1.).min_h(0.))
 }
 
@@ -549,8 +596,10 @@ pub fn drawer(root: El, s: &State, width: f32, height: f32, inset: f32) -> El {
     if !s.library_drawer_open {
         return root;
     }
-    let top = inset + if width < PHONE_MAX_WIDTH { 53. } else { 50. };
-    let available = (width - 2. * inset).max(170.);
+    let phone = width < PHONE_MAX_WIDTH;
+    let top = inset + if phone { 53. } else { 50. };
+    let left = inset + if phone { 0. } else { SIGNAL_RAIL_WIDTH };
+    let available = (width - left - inset).max(1.);
     let pane_width = (if s.library_rail_expanded {
         420_f32
     } else {
@@ -566,12 +615,21 @@ pub fn drawer(root: El, s: &State, width: f32, height: f32, inset: f32) -> El {
             .raise()
             .transition(Transition::opacity())
             .transition_motion(motion::fade(0.15), Anim::INSTANT)
-            .on_press(|s: &mut State, tx: &mut rune::Tx| close_library(s, tx, false)),
-    )
+        )
     .child(
         reveal(
             panel(s, pane_width, false)
-                .absolute(inset, top)
+                .role("dialog")
+                .label(s.preferences.language.tr("Library", "Biblioteca"))
+                .key_layer(|s: &mut State, event, tx| {
+                    if event.mods.shift && event.is_command('l') {
+                        close_library(s, tx, false);
+                        return true;
+                    }
+                    false
+                })
+                .modal_tx(true, |s: &mut State, tx| close_library(s, tx, false))
+                .absolute(left, top)
                 .h(pane_height)
                 .frame_motion(motion::SOFT)
                 .shadow(7., 28., c(0x050505).alpha(0.68))

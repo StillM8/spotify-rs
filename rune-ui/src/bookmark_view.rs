@@ -3,17 +3,16 @@
 use crate::{
     bookmark_runtime::bookmark_time as timestamp,
     motion,
+    signal_deck::{panel_surface, ON_MINT, UTILITY_ACTIVE, UTILITY_HOVER, UTILITY_SURFACE},
     state::State,
     transport::{Action as Playback, TransportInfo},
     view::{
         ACCENT, BG, CARD, HOVER, LINE, MUTED, PRIMARY, c, display, feedback, ink, label,
-        local_sleeve, smoky_glass,
+        local_sleeve,
     },
 };
 use rune::{Anim, El, LiveRegion, ScrollSpec, Shape, TextEdit, TextStyle, Transition, Tx, col, el, row, text_input};
 
-const MILK: u32 = 0xd8c2fa;
-const PEACH_INK: u32 = 0x2e1c15;
 const LIST: &str = "bookmark-list";
 const CLOSE: &str = "bookmarks-close";
 const MOMENTS_SCROLL: &str = "bookmarks-chronological";
@@ -39,13 +38,13 @@ fn small_button(
     selected: bool,
     on_press: impl Fn(&mut State, &mut Tx) + 'static,
 ) -> El {
-    let fg = if selected { PEACH_INK } else { PRIMARY };
+    let fg = if selected { ON_MINT } else { PRIMARY };
     feedback(
         el().key(key.into()).role("button").label(accessible.into())
-            .focusable(true).focus_ring(2., 1., c(ACCENT))
+            .focusable(true).press_on_return().focus_ring(2., 1., c(ACCENT))
             .min_h(44.).min_w(44.).px(9.).center().radius(9.)
             .fill(c(if selected { ACCENT } else { CARD }))
-            .hover(c(if selected { 0xffd7b8 } else { HOVER }))
+            .hover(c(if selected { 0xd5fcec } else { HOVER }))
             .border(1., c(LINE))
             .child(label(title, 12., 680., fg).truncate_fade())
             .on_press(on_press),
@@ -91,13 +90,15 @@ pub(crate) fn dismiss(s: &mut State, tx: &mut Tx) -> bool {
     true
 }
 
-pub(crate) fn quick_actions(s: &State) -> El {
+pub(crate) fn quick_actions(s: &State, narrow: bool) -> El {
     let l = s.preferences.language;
     let add = l.tr("Bookmark here", "Guardar momento");
     let count = s.bookmark_entries().len();
     let saved_moment = s.bookmarks_ui.just_saved;
     let short_label = if saved_moment {
         s.bookmarks_ui.notice.as_str()
+    } else if narrow {
+        l.tr("Bookmark", "Guardar")
     } else {
         add
     };
@@ -105,12 +106,17 @@ pub(crate) fn quick_actions(s: &State) -> El {
         1 => l.tr("1 saved moment", "1 momento guardado").to_owned(),
         n => format!("{n} {}", l.tr("saved moments", "momentos guardados")),
     };
+    let list_text = if narrow {
+        format!("{count} {}", l.tr("saved", "guardados"))
+    } else {
+        list.clone()
+    };
     let save_button = feedback(
         row().key("bookmark-add").role("button").label(add)
-            .focusable(true).focus_ring(2., 1., c(ACCENT))
+            .focusable(true).press_on_return().focus_ring(2., 1., c(ACCENT))
             .h(44.).px(8.).gap(5.).grow(1.).min_w(0.).center()
-            .radius(11.).fill(c(if saved_moment { 0x593a2e } else { 0x362732 }))
-            .hover(c(0x634957)).border(1., c(ACCENT).alpha(if saved_moment { 0.51 } else { 0.22 }))
+            .radius(11.).fill(c(if saved_moment { UTILITY_ACTIVE } else { UTILITY_SURFACE }))
+            .hover(c(UTILITY_HOVER)).border(1., c(ACCENT).alpha(if saved_moment { 0.51 } else { 0.22 }))
             .motion(motion::PAINT)
             .child(icon(if saved_moment { "saved" } else { "save" }, ACCENT))
             .child(label(short_label, 12., 690., ACCENT).truncate_fade())
@@ -123,10 +129,10 @@ pub(crate) fn quick_actions(s: &State) -> El {
     );
     let list_button = feedback(
         row().key(LIST).role("button").label(&list).expanded(s.bookmarks_ui.open)
-            .focusable(true).focus_ring(2., 1., c(ACCENT))
+            .focusable(true).press_on_return().focus_ring(2., 1., c(ACCENT))
             .h(44.).px(8.).gap(3.).grow(1.).min_w(0.).center()
             .radius(11.).fill(c(CARD)).hover(c(HOVER)).border(1., c(LINE))
-            .child(label(list, 12., 650., PRIMARY).truncate_fade())
+            .child(label(list_text, 12., 650., PRIMARY).truncate_fade())
             .child(icon("next", MUTED))
             .on_press(|s: &mut State, tx: &mut Tx| {
                 if !s.bookmark_available() {
@@ -160,7 +166,7 @@ pub(crate) fn notches(s: &State, max: u32) -> El {
                 .child(el().grow(p).min_w(0.))
                 .child(el().key(format!("bookmark-notch-{}", mark.id))
                     .size(2., 5.).radius(1.).shrink_by(0.)
-                    .fill(c(if active { ACCENT } else { MILK })))
+                    .fill(c(if active { ACCENT } else { ACCENT })))
                 .child(el().grow(1. - p).min_w(0.)),
         );
     }
@@ -320,11 +326,11 @@ pub(crate) fn overlay(
             row().key(format!("bookmark-jump-{id}")).role("button")
                 .label(if untitled { format!("{} {at}", l.tr("Jump to", "Ir a")) }
                     else { format!("{} {at}: {title}", l.tr("Jump to", "Ir a")) })
-                .focusable(true).focus_ring(2., 1., c(ACCENT)).h(44.)
+                .focusable(true).press_on_return().focus_ring(2., 1., c(ACCENT)).h(44.)
                 .grow(1.).min_w(0.).gap(7.).center_y().px(7.).radius(8.)
                 .hover(c(HOVER))
-                .child(el().size(7., 7.).radius(4.).shrink_by(0.).fill(c(if active { ACCENT } else { MILK })))
-                .child(label(&at, 14., 700., if active { ACCENT } else { MILK })
+                .child(el().size(7., 7.).radius(4.).shrink_by(0.).fill(c(if active { ACCENT } else { ACCENT })))
+                .child(label(&at, 14., 700., if active { ACCENT } else { ACCENT })
                     .font_features([(*b"tnum", 1)]).min_w(if w < 245. { 37. } else { 45. }).shrink_by(0.))
                 .child(label(title, 13., 600., if untitled { MUTED } else { PRIMARY })
                     .truncate_fade().grow(1.).min_w(0.))
@@ -342,8 +348,8 @@ pub(crate) fn overlay(
             },
         ).expanded(expanded).scroll_margin(4.);
         let item = col().role("listitem").w_full().shrink_by(0.)
-            .radius(10.).fill(c(if active { 0x342631 } else { 0x1a171f }))
-            .border(1., c(if active { 0x674b52 } else { LINE }))
+            .radius(10.).fill(c(if active { UTILITY_ACTIVE } else { UTILITY_SURFACE }))
+            .border(1., c(if active { UTILITY_HOVER } else { LINE }))
             .child(row().w_full().gap(4.).center_y().child(jump).child(menu));
         list = list.child(item);
     }
@@ -361,7 +367,7 @@ pub(crate) fn overlay(
         .transition(Transition::opacity())
         .transition_motion(motion::fade(0.2), Anim::INSTANT);
     if phone && !condensed {
-        panel = panel.child(row().w_full().center().child(el().size(32., 3.).radius(3.).fill(c(MILK).alpha(0.40))));
+        panel = panel.child(row().w_full().center().child(el().size(32., 3.).radius(3.).fill(c(ACCENT).alpha(0.40))));
     }
     let mut header = row().w_full().gap(8.).center_y();
     if w >= 292. && !condensed && let Some(path) = s.local_audio.snapshot().path.as_deref() {
@@ -399,10 +405,12 @@ pub(crate) fn overlay(
             .child(label(if info.playing { l.tr("Playing", "Reproduciendo") } else { l.tr("Paused", "En pausa") },
                 11., 550., MUTED).truncate_fade()));
     }
-    let panel = smoky_glass(panel, 19., if phone { true } else { solid })
+    let panel = panel_surface(panel, 19., if phone { true } else { solid })
         .absolute(x, y).raise()
         .on_escape(|s: &mut State, tx| { dismiss(s, tx); });
-    let panel = if phone {
+    // When the expanded deck holds focus, this is its modal successor,
+    // not a nonmodal sibling that would be hidden from keyboard and a11y.
+    let panel = if phone || s.island_open {
         panel.modal_tx(true, close)
     } else {
         panel

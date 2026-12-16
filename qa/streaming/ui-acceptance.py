@@ -136,9 +136,20 @@ def phase(c, name, timeout=12):
         raise AssertionError(f"{exc}; observed stream UI: {actual}") from None
 
 
-def select(c, addr, title):
+def open_server_setup(c):
+    """Use the current Home/Explore entry, or the legacy login entry for an older binary."""
     c.call("hello")
-    c.tap("login-sources")
+    if "home-server" in layout(c):
+        c.tap("home-server")
+        demand(c, "explore-connect")
+        c.tap("explore-connect")
+    else:
+        c.tap("login-sources")
+    demand(c, "source-url")
+
+
+def select(c, addr, title):
+    open_server_setup(c)
     c.form("source-url", addr)
     c.form("source-username", "fixture")
     c.form("source-password", "fixture-pass")

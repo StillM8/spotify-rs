@@ -21,9 +21,11 @@ pub fn icon(
             .label(title.clone())
             .help(title)
             .focusable(enabled)
+            .press_on_return()
             .focus_ring(1.5, 1., c(ACCENT))
             .disabled(!enabled)
-            .size(42., 44.)
+            .size(44., 44.)
+            .shrink_by(0.)
             .radius(12.)
             .center()
             .fill(c(if selected { HOVER } else { CARD }).alpha(if enabled { 1. } else { 0.46 }))
@@ -49,7 +51,8 @@ pub fn icon(
 /// Keep the action's slot in the row so revealing it never shifts the track title.
 pub fn reveal_on_hover(el: El, enabled: bool) -> El {
     if enabled {
-        el.group_opacity(0., 1.).group_motion(motion::fade(0.14), motion::fade(0.10))
+        el.group_opacity(0., 1.)
+            .group_motion(motion::fade(0.14), motion::fade(0.10))
     } else {
         el
     }
@@ -76,6 +79,7 @@ pub fn sleeve(
             .label(title.clone())
             .help(title)
             .focusable(enabled)
+            .press_on_return()
             .focus_ring(1.5, 1., c(ACCENT))
             .disabled(!enabled)
             .size(size, size)
@@ -128,27 +132,34 @@ pub fn attach(
     let secondary = id.clone();
     let touch = id.clone();
     let open = id.clone();
+    let container_key = format!("{button_key}-row");
     let base = base
         .hover_group()
         .on_secondary_press(move |s: &mut State, _, _| toggle(s, &secondary))
         .on_long_press(move |s: &mut State, _, _| s.row_menu = Some(touch.clone()))
-        .child(icon(
-            button_key,
-            format!("Actions for {title}"),
-            "more",
-            true,
-            expanded,
-            move |s| toggle(s, &open),
-        ));
+        .child(
+            icon(
+                button_key,
+                format!("Actions for {title}"),
+                "more",
+                true,
+                expanded,
+                move |s| toggle(s, &open),
+            )
+            .expanded(expanded),
+        );
+    // Keep the trigger at the same keyed location on open and close so a focused
+    // ellipsis is not replaced when the caller reveals the inline panel.
+    let wrapper = col().key(container_key).w_full().gap(3.).child(base);
     if !expanded {
-        return base;
+        return wrapper;
     }
 
     let actions = items
         .into_iter()
         .fold(col().w_full().gap(2.), |list, action| list.child(action));
-    col().w_full().gap(3.).child(base).child(
-        motion::reveal(col()
+    wrapper.child(motion::reveal(
+        col()
             .key("track-actions-panel")
             .w_full()
             .padding(6.)
@@ -156,8 +167,11 @@ pub fn attach(
             .radius(12.)
             .fill(c(CARD))
             .border(1., c(LINE))
-            .child(actions), 0., 4., 0.16),
-    )
+            .child(actions),
+        0.,
+        4.,
+        0.16,
+    ))
 }
 
 pub fn item(
@@ -173,26 +187,73 @@ pub fn item(
         .role("button")
         .label(title.clone())
         .focusable(enabled)
+        .press_on_return()
         .focus_ring(1.5, 1., c(ACCENT))
         .disabled(!enabled)
         .w_full()
-        .h(39.)
+        .min_h(44.)
+        .py(5.)
         .px(9.)
         .gap(10.)
         .radius(6.)
         .center_y()
         .hover(c(HOVER))
-        .child(orbit_icon(symbol, if enabled { ACCENT } else { MUTED }))
-        .child(label(
-            title,
-            12.,
-            640.,
-            if enabled { PRIMARY } else { MUTED },
-        ))
+        .child(orbit_icon(symbol, if enabled { ACCENT } else { MUTED }).shrink_by(0.))
+        .child(
+            label(title, 12., 640., if enabled { PRIMARY } else { MUTED })
+                .grow(1.)
+                .min_w(0.)
+                .wrap(),
+        )
         .on_press(move |s: &mut State| {
             if enabled {
                 s.row_menu = None;
                 apply(s);
             }
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rune::{Cx, Env, Key, KeyEvent, Runtime};
+
+    fn fixture(s: &State, _: &mut Cx<State>) -> El {
+        attach(
+            s,
+            "device-fixture".into(),
+            "fixture-actions".into(),
+            "A device track",
+            row()
+                .w_full()
+                .center_y()
+                .child(label("A device track", 13., 600., PRIMARY).grow(1.)),
+            vec![item("fixture-add", "Add to playlist", "add", true, |_| {})],
+        )
+    }
+
+    #[test]
+    fn keyboard_trigger_keeps_focus_while_the_inline_menu_opens_and_closes() {
+        let mut rt = Runtime::new(State::new(), fixture, (240., 400.), Env::new(true, 1.0));
+        let focused = |rt: &Runtime<State>| {
+            rt.elements()
+                .iter()
+                .any(|e| e.key.as_deref() == Some("fixture-actions") && e.focused)
+        };
+        rt.frame(0.);
+        rt.key(KeyEvent::from(Key::Tab));
+        rt.frame(0.);
+        assert!(focused(&rt));
+
+        for expected_open in [true, false] {
+            rt.key(KeyEvent::from(Key::Enter));
+            rt.key_up(KeyEvent::from(Key::Enter));
+            for _ in 0..16 {
+                rt.frame(1. / 60.);
+            }
+            assert_eq!(rt.state.row_menu.is_some(), expected_open);
+            assert_eq!(rt.find("fixture-add").is_some(), expected_open);
+            assert!(focused(&rt));
+        }
+    }
 }

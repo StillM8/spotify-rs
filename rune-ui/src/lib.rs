@@ -50,6 +50,7 @@ mod search_view;
 mod server;
 mod server_session;
 mod settings_view;
+mod signal_deck;
 mod sleep_timer_runtime;
 mod sleep_timer_view;
 mod spotify_link;
@@ -244,7 +245,7 @@ pub fn start() {
                 s.discovery.add_share("demo-glass-tide");
                 s.discovery.add_share("demo-faint-transmitter");
             }),
-            ("login", |s| s.demo = true),
+            ("login", |s| { s.demo = true; s.navigate(state::Page::SpotifyConnect); }),
             ("home", |s| s.seed()),
             ("phone-stats", |s| {
                 s.demo = true;
@@ -346,6 +347,13 @@ fn initial_state() -> State {
     state
 }
 
+pub(crate) fn close_shortcuts(s: &mut State, tx: &mut Tx) {
+    s.shortcuts_open = false;
+    if s.island_open && signal_deck::tools_open(s) {
+        tx.focus("island-help", true);
+    }
+}
+
 fn window_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
     if event.key == Key::Escape {
         if playback_rate_view::dismiss(s, tx) {
@@ -357,11 +365,12 @@ fn window_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
         if bookmark_view::dismiss(s, tx) {
             return true;
         }
-        if s.row_menu.take().is_some() {
+        if s.shortcuts_open {
+            close_shortcuts(s, tx);
             return true;
         }
-        if s.shortcuts_open {
-            s.shortcuts_open = false;
+        if signal_deck::dismiss_tools(s, tx) { return true; }
+        if s.row_menu.take().is_some() {
             return true;
         }
         if s.queue_panel_open {
@@ -369,7 +378,11 @@ fn window_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
             return true;
         }
         if s.island_open {
-            s.island_open = false;
+            if s.transport_info().source == "local" {
+                signal_deck::close_deck(s, tx);
+            } else {
+                s.island_open = false;
+            }
             return true;
         }
     }
@@ -382,11 +395,20 @@ fn window_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
         return true;
     }
     if event.mods.shift && event.is_command('k') {
-        s.shortcuts_open = !s.shortcuts_open;
+        if s.shortcuts_open {
+            close_shortcuts(s, tx);
+        } else {
+            s.shortcuts_open = true;
+            tx.focus("close-shortcuts", true);
+        }
         return true;
     }
     if event.mods.shift && event.is_command('p') && s.transport_info().source != "idle" {
-        s.island_open = !s.island_open;
+        if s.transport_info().source == "local" && s.server_stream_ui().is_none() {
+            signal_deck::toggle_deck(s, tx);
+        } else {
+            s.island_open = !s.island_open;
+        }
         return true;
     }
     s.transport_key(event)
@@ -445,7 +467,9 @@ mod navigation_tests {
         s.seed();
         let mut rt = Runtime::new(s, view::render, (1140.0, 760.0), env);
         rt.frame(0.);
-        click(&mut rt, "home-card-0");
+        assert!(rt.find("home-stats").is_some());
+        if rt.find("library-0").is_none() { click(&mut rt, "top-library"); }
+        click(&mut rt, "library-0");
         assert_eq!(rt.state.page, Page::Playlist);
         assert!(rt.find("open-track-0").is_some());
         click(&mut rt, "open-track-0");
@@ -649,7 +673,8 @@ mod navigation_tests {
         s.seed();
         let mut rt = Runtime::new(s, view::render, (740.0, 550.0), env);
         rt.frame(0.);
-        click(&mut rt, "shelf-playlist-1");
+        click(&mut rt, "top-library");
+        click(&mut rt, "library-1");
         assert_eq!(rt.state.page, Page::Playlist);
         assert_eq!(rt.state.selected.as_ref().unwrap().name, "Deep Focus");
         click(&mut rt, "top-library");
@@ -698,7 +723,8 @@ mod navigation_tests {
         s.demo = true;
         let mut rt = Runtime::new(s, view::render, (1140.0, 760.0), env);
         rt.frame(0.);
-        click(&mut rt, "login-catalog");
+        assert!(rt.find("home-stats").is_some());
+        click(&mut rt, "catalog");
         assert_eq!(rt.state.page, Page::Catalog);
         assert!(rt.state.account.is_none());
         click(&mut rt, "catalog-albums");
@@ -959,11 +985,11 @@ mod navigation_tests {
         let mut rt = Runtime::new(s, view::render, (740.0, 550.0), env);
         rt.frame(0.);
         assert!(rt.find("library-drawer").is_none());
-        let before = rt.find("home-card-0").unwrap();
+        let before = rt.find("home-stats").unwrap();
         click(&mut rt, "top-library");
         assert!(rt.state.library_drawer_open);
         assert!(rt.find("library-drawer").is_some());
-        assert_eq!(before, rt.find("home-card-0").unwrap());
+        assert_eq!(before, rt.find("home-stats").unwrap());
         click(&mut rt, "library-close");
         assert!(!rt.state.library_drawer_open);
         click(&mut rt, "top-library");
@@ -980,10 +1006,10 @@ mod navigation_tests {
         let mut rt = Runtime::new(s, view::render, (320., 620.), Env::new(true, 1.0));
         rt.frame(0.);
         let (lib_x, lib_y) = rt.find("top-library").unwrap();
-        let (search_x, search_y) = rt.find("top-search").unwrap();
-        let (_, home_y) = rt.find("home").unwrap();
-        assert!(lib_x < search_x && (lib_y - search_y).abs() < 4.);
-        assert!(home_y > 530.);
+        let (_, search_y) = rt.find("top-search").unwrap();
+        let (home_x, home_y) = rt.find("home").unwrap();
+        assert!(lib_x > home_x && (lib_y - home_y).abs() < 4.);
+        assert!(home_y > 530. && lib_y > search_y);
         assert!(rt.find("home-stats").is_some());
         assert!(rt.find("stats-privacy").is_some());
         assert!(rt.find("query").is_none());
@@ -996,7 +1022,7 @@ mod navigation_tests {
         assert!(rt.find("catalog-body").is_none());
         click(&mut rt, "explore-server");
         assert!(rt.find("explore-connect").is_some());
-        click(&mut rt, "catalog");
+        click(&mut rt, "explore-catalog");
         assert!(rt.find("catalog-body").is_some());
         assert!(rt.find("explore-view").is_none());
         click(&mut rt, "top-profile");
@@ -1050,7 +1076,8 @@ mod navigation_tests {
         rt.state.spotify_shelf.client_id = rune::TextEdit::new("");
         click(&mut rt, "spotify-shelf-signin");
         assert!(rt.state.spotify_shelf.message.contains("Client ID"));
-        click(&mut rt, "catalog");
+        click(&mut rt, "explore");
+        click(&mut rt, "explore-catalog");
         assert!(rt.find("spotify-shelf").is_none());
         assert!(rt.find("catalog-body").is_some());
     }
@@ -1065,6 +1092,9 @@ mod navigation_tests {
         s.demo = true;
         let mut rt = Runtime::new(s, view::render, (950., 690.), env);
         rt.frame(0.);
+        assert!(rt.find("home-stats").is_some());
+        click(&mut rt, "top-profile");
+        click(&mut rt, "profile-spotify-login");
         assert!(rt.find("sign-in").is_some());
         click(&mut rt, "guest");
         assert_eq!(rt.state.last_uri.as_deref(), Some("spotify:"));

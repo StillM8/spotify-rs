@@ -78,6 +78,7 @@ pub struct State {
     pub playback: Option<PlaybackView>,
     pub playback_at: Option<std::time::Instant>,
     pub scrub: Option<(&'static str, u32)>,
+    pub(crate) signal_scrub: Option<crate::signal_deck::Scrub>,
     pub devices: Vec<DeviceView>,
     pub devices_open: bool,
     pub premium: bool,
@@ -167,6 +168,7 @@ impl State {
             playback: None,
             playback_at: None,
             scrub: None,
+            signal_scrub: None,
             devices: vec![],
             devices_open: false,
             premium: false,
@@ -438,6 +440,7 @@ impl State {
         self.row_menu = None;
         self.library_drawer_open = false;
         self.scrub = None;
+        self.signal_scrub = None;
         self.page = page;
         self.pending = false;
         if page == Page::Explore && self.explore_server {

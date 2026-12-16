@@ -3,7 +3,7 @@ use crate::{
     profile_card::ProfileCard,
     state::{Page, State},
     view::{
-        ACCENT, CARD, LINE, MUTED, PRIMARY, SIDE, artwork, badge, button, c, display, ink, kicker,
+        ACCENT, CARD, LINE, MUTED, PRIMARY, SIDE, artwork, badge, button as common_button, c, display, ink, kicker,
         label,
     },
 };
@@ -25,10 +25,10 @@ pub fn render(s: &State, compact: bool, phone: bool) -> El {
             .gap(16.)
             .padding(18.)
             .radius(15.)
-            .fill(c(0x2c2231))
+            .fill(c(0x122933))
             .linear_gradient(
                 2.3,
-                [(0., c(0x492c3e)), (0.65, c(0x2c2231)), (1., c(0x242831))],
+                [(0., c(0x1b3b46)), (0.65, c(0x122933)), (1., c(0x10212a))],
             )
             .child(
                 col()
@@ -101,7 +101,7 @@ pub fn render(s: &State, compact: bool, phone: bool) -> El {
                 .px(8.)
                 .center_y()
                 .radius(8.)
-                .fill(c(if active { 0x39303a } else { SIDE }))
+                .fill(c(if active { 0x18343d } else { SIDE }))
                 .child(artwork(31., ink(&p.name)))
                 .child(
                     label(&p.name, 14., 690., PRIMARY)
@@ -225,6 +225,17 @@ fn spotify_entry(title: &str, phone: bool) -> El {
             if result.is_err() { s.status = "Couldn’t open Spotify.".into(); }
         }).is_err() { s.status = "Couldn’t open Spotify.".into(); }
     })
+}
+
+fn button(
+    key: impl Into<String>,
+    title: impl Into<String>,
+    emphasized: bool,
+    action: impl Fn(&mut State) + 'static,
+) -> El {
+    common_button(key, title, emphasized, action)
+        .press_on_return()
+        .focus_ring(1., 1., c(ACCENT))
 }
 
 fn panel() -> El {

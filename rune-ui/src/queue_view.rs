@@ -191,3 +191,123 @@ pub(crate) fn panel(s: &State, width: f32, height: f32, modal: bool) -> Option<E
         panel.h_full().min_h(0.)
     })
 }
+
+const SIGNAL_SURFACE: u32 = 0x142731;
+const SIGNAL_LINE: u32 = 0x344c58;
+const SIGNAL_ACCENT: u32 = 0xb3f5dc;
+const SIGNAL_INK: u32 = 0xeef5f4;
+const SIGNAL_MUTED: u32 = 0xa7bfc6;
+
+fn signal_line(s: &State, selection: Selection, key: String, current: bool) -> El {
+    let Some(path) = s.local_audio.queue_session().and_then(|q| q.path(selection)) else {
+        return el();
+    };
+    let name = title(path);
+    let l = s.preferences.language;
+    let line = row().key(key).w_full().h(52.).shrink_by(0.).gap(10.).center_y()
+        .child(local_sleeve(s, path, 41., ink(&name)))
+        .child(col().grow(1.).min_w(0.).gap(1.)
+            .child(label(name, 14., 690., SIGNAL_INK).truncate_fade())
+            .child(label(format!("{} {}", l.tr("Playlist slot", "Pista"), selection.slot + 1), 11., 530., SIGNAL_MUTED).truncate_fade()));
+    if current { line.child(orbit_icon("bars", SIGNAL_ACCENT)) } else { line }
+}
+
+fn signal_rule() -> El {
+    el().w_full().h(1.).shrink_by(0.).fill(c(SIGNAL_LINE))
+}
+
+/// The player-triggered queue takes over the Signal Deck rectangle. The local
+/// page keeps its standalone queue, including the independently docked layout.
+pub(crate) fn signal_panel(s: &State, width: f32, height: f32, x: f32, y: f32) -> Option<El> {
+    if !s.queue_panel_open || s.queue_focus_return != Some(PLAYER_TRIGGER) {
+        return None;
+    }
+    let q = s.local_audio.queue_session()?;
+    let info = s.transport_info();
+    let l = s.preferences.language;
+    let snapshot = s.local_audio.snapshot();
+    let local = s.is_on_device_route();
+    let playing = local && info.playing;
+    let pending = q.plan(Direction::Next, false, false);
+    let played = q.plan(Direction::Previous, false, false);
+    let mut list = col().key("local-queue-list").w_full().gap(6.)
+        .scroll(ScrollSpec::default()).grow(1.).min_h(0.);
+    if let Some(current) = q.current() {
+        let heading = if playing {
+            l.tr("Playing now", "En reproducción")
+        } else if local && snapshot.loading {
+            l.tr("Opening file…", "Abriendo archivo…")
+        } else if local && snapshot.error.is_some() {
+            l.tr("Playback unavailable", "No se puede reproducir")
+        } else if local && info.can_play {
+            l.tr("Current · paused", "En pausa")
+        } else {
+            l.tr("Current track", "Pista actual")
+        };
+        list = list.child(label(heading, 19., 730., SIGNAL_INK).truncate_fade())
+            .child(signal_line(s, current, "local-queue-current".into(), playing))
+            .child(signal_rule());
+    }
+    list = list.child(row().w_full().gap(6.).center_y()
+        .child(label(l.tr("Up next", "A continuación"), 19., 730., SIGNAL_INK).grow(1.).min_w(0.).truncate_fade())
+        .child(label(format!("{} {}", pending.candidates().len(), l.tr("remaining", "pendientes")), 10., 540., SIGNAL_MUTED).max_w(105.).min_w(0.).truncate_fade()));
+    for (i, &slot) in pending.candidates().iter().take(64).enumerate() {
+        list = list.child(signal_line(s, slot, format!("local-queue-upcoming-{i}"), false));
+    }
+    if pending.candidates().is_empty() {
+        list = list.child(label(l.tr("Nothing else queued", "No quedan pistas"), 12., 550., SIGNAL_MUTED).truncate_fade());
+    } else if pending.candidates().len() > 64 {
+        list = list.child(label(format!("{} {}", pending.candidates().len() - 64, l.tr("more in this round", "más en esta ronda")), 10., 540., SIGNAL_MUTED).truncate_fade());
+    }
+    if !played.candidates().is_empty() {
+        list = list.child(label(format!("{} {}", l.tr("Already played this round:", "Ya reproducidas:"), played.candidates().len()), 10., 540., SIGNAL_MUTED).truncate_fade());
+    }
+    let shuffle = if q.shuffle() { l.tr("Shuffle on", "Aleatorio sí") } else { l.tr("Shuffle off", "Aleatorio no") };
+    let repeat = match info.repeat {
+        "one" => l.tr("Repeat one", "Repetir una"),
+        "all" => l.tr("Repeat all", "Repetir todas"),
+        _ => l.tr("Repeat off", "No repetir"),
+    };
+    let mut modes = row().w_full().gap(8.).center_y();
+    if local {
+        modes = modes.child(row().key("local-queue-shuffle").role("button").label(shuffle)
+            .focusable(true).press_on_return().h(36.).px(8.).gap(5.).center_y().radius(8.)
+            .max_w(138.).min_w(0.)
+            .border(1., c(SIGNAL_LINE)).hover(c(0x244047)).focus_ring(2., 1., c(SIGNAL_ACCENT))
+            .child(orbit_icon("shuffle", if q.shuffle() { SIGNAL_ACCENT } else { SIGNAL_MUTED }))
+            .child(label(shuffle, 10., 630., SIGNAL_INK).min_w(0.).truncate_fade())
+            .on_press(|s: &mut State| { if s.is_on_device_route() { s.apply_transport(Action::Shuffle); } }));
+    } else {
+        modes = modes.child(label(shuffle, 10., 630., SIGNAL_MUTED).min_w(0.).truncate_fade());
+    }
+    list = list.child(modes.child(label(repeat, 10., 540., SIGNAL_MUTED).grow(1.).min_w(0.).truncate_fade()));
+    let mut footer = row().w_full().h(44.).shrink_by(0.).center_y()
+        .child(label(l.tr("On this device", "En este dispositivo"), 12., 590., SIGNAL_MUTED).grow(1.).min_w(0.).truncate_fade());
+    if local && info.can_play && !snapshot.loading {
+        let (action, text, icon) = if playing {
+            (Action::Pause, l.tr("Pause", "Pausar"), "pause")
+        } else {
+            (Action::Play, l.tr("Play", "Reproducir"), "play")
+        };
+        footer = footer.child(el().key("signal-queue-play").role("button").label(text)
+            .focusable(true).press_on_return().size(44., 44.).shrink_by(0.).center().radius(22.).fill(c(SIGNAL_ACCENT))
+            .hover(c(0xd5fcec)).focus_ring(2., 1., c(SIGNAL_ACCENT))
+            .child(orbit_icon(icon, SIGNAL_SURFACE))
+            .on_press(move |s: &mut State| { if s.is_on_device_route() { s.apply_transport(action); } }));
+    }
+    let dismiss = el().key(CLOSE).role("button").label(l.tr("Close", "Cerrar")).focusable(true).press_on_return()
+        .size(44., 44.).shrink_by(0.).center().radius(10.).border(1., c(SIGNAL_LINE))
+        .hover(c(0x244047)).focus_ring(2., 1., c(SIGNAL_ACCENT))
+        .child(orbit_icon("down", SIGNAL_ACCENT)).on_press(close);
+    let inset = if width < 320. { 12. } else { 18. };
+    Some(col().key("local-queue-panel").role("dialog").label(l.tr("On-device queue", "Cola del dispositivo"))
+        .w(width).h(height).shrink_by(0.).gap(7.).padding(inset).radius(18.)
+        .fill(c(SIGNAL_SURFACE)).border(1., c(SIGNAL_LINE))
+        .child(row().w_full().h(44.).shrink_by(0.).center_y()
+            .child(label(l.tr("QUEUE", "COLA"), 11., 730., SIGNAL_ACCENT).grow(1.).min_w(0.).truncate_fade())
+            .child(dismiss))
+        .child(list)
+        .child(signal_rule())
+        .child(footer)
+        .absolute(x, y).raise().modal_tx(true, close))
+}

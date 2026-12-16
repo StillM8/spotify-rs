@@ -99,7 +99,7 @@ AutoTranscodeDownload = false
             capture=PCM(bridge,clock)
             c=ui.Client(binary,appenv)
             def keys():return {n['key']:n.get('name','') for n in c.nodes() if n.get('key')}
-            c.call('hello'); c.tap('login-sources')
+            ui.open_server_setup(c)
             for field,value in [('url',url),('username','admin'),('password','admin')]:
                 c.form('source-'+field,value)
             c.tap('source-connect')

@@ -2,18 +2,15 @@
 
 use crate::{
     motion, navigation,
+    signal_deck::{panel_surface, UTILITY_ACTIVE, UTILITY_HOVER, UTILITY_SURFACE},
     sleep_timer_runtime::{SleepTimerChoice, TimerView},
     state::State,
-    view::{ACCENT, BG, MUTED, PRIMARY, c, display, feedback, kicker, label, smoky_glass},
+    view::{ACCENT, BG, MUTED, PRIMARY, c, display, feedback, kicker, label, LINE},
 };
 use rune::{Anim, El, LiveRegion, ScrollSpec, Shape, Transition, Tx, col, el, row};
 
 const TOGGLE: &str = "sleep-timer-toggle";
 const CLOSE: &str = "sleep-timer-close";
-const NIGHT: u32 = 0x2c2536;
-const NIGHT_HOVER: u32 = 0x45364d;
-const EDGE: u32 = 0x635066;
-const LILAC: u32 = 0xdcc8f5;
 
 fn timestamp(seconds: u32) -> String {
     format!("{:02}:{:02}", seconds / 60, seconds % 60)
@@ -32,7 +29,7 @@ fn button(key: &str, accessible: &str, content: El, action: impl Fn(&mut State, 
     feedback(
         row().key(key).role("button").label(accessible)
             .focusable(true).press_on_return().min_w(44.).min_h(44.).center().gap(5.).px(6.)
-            .radius(10.).fill(c(NIGHT)).hover(c(NIGHT_HOVER)).border(1., c(EDGE))
+            .radius(10.).fill(c(UTILITY_SURFACE)).hover(c(UTILITY_HOVER)).border(1., c(LINE))
             .motion(motion::PAINT).child(content).on_press(action),
     )
 }
@@ -90,7 +87,7 @@ pub(crate) fn control(s: &State) -> El {
         }
     }).expanded(s.sleep_timer_open).help(&accessible).h(44.).shrink_by(0.);
     if active {
-        trigger.fill(c(0x493442)).border(1., c(ACCENT).alpha(0.48))
+        trigger.fill(c(UTILITY_ACTIVE)).border(1., c(ACCENT).alpha(0.48))
     } else {
         trigger
     }
@@ -176,7 +173,7 @@ pub(crate) fn overlay(
         .transition_motion(motion::fade(0.19), Anim::INSTANT);
     if phone {
         panel = panel.child(row().w_full().center().child(
-            el().size(32., 3.).radius(3.).fill(c(LILAC).alpha(0.43)).inert(),
+            el().size(32., 3.).radius(3.).fill(c(ACCENT).alpha(0.43)).inert(),
         ));
     }
     let heading_size = if w < 245. { 18. } else { 23. };
@@ -202,7 +199,7 @@ pub(crate) fn overlay(
         let cancel = l.tr("Cancel timer", "Cancelar temporizador");
         body = body.child(col().w_full().center().py(10.).min_h(86.).gap(3.)
             .child(label(metric, size, 730., ACCENT).font_features([(*b"tnum", 1)]).truncate_fade())
-            .child(kicker(caption, LILAC).truncate_fade()))
+            .child(kicker(caption, ACCENT).truncate_fade()))
             .child(button("sleep-timer-cancel", cancel, label(cancel, 13., 700., PRIMARY), |s, tx| {
                 s.cancel_sleep_timer();
                 tx.announce(
@@ -223,7 +220,7 @@ pub(crate) fn overlay(
             (l.tr("Pauses this player. No alarm.", "Pausa este reproductor. Sin alarma."), MUTED)
         };
         body = body.child(label(subtitle, 12., 580., tone).wrap())
-            .child(el().w_full().h(1.).shrink_by(0.).fill(c(EDGE)))
+            .child(el().w_full().h(1.).shrink_by(0.).fill(c(LINE)))
             .child(row().w_full().gap(7.)
                 .child(preset(s, "sleep-timer-15", 15))
                 .child(preset(s, "sleep-timer-30", 30)))
@@ -234,7 +231,7 @@ pub(crate) fn overlay(
             let end = l.tr("End of this track", "Fin de esta pista");
             body = body.child(button("sleep-timer-end", end, row().w_full().center_y().gap(6.)
                 .child(label(end, 13., 690., PRIMARY).grow(1.).min_w(0.).truncate_fade())
-                .child(label("›", 19., 600., LILAC)), |s, tx| {
+                .child(label("›", 19., 600., ACCENT)), |s, tx| {
                     choose(s, tx, SleepTimerChoice::EndOfTrack);
                 }).w_full().h(44.).px(10.));
         }
@@ -243,7 +240,7 @@ pub(crate) fn overlay(
             11., 540., MUTED,
         ).wrap());
     }
-    let panel = smoky_glass(panel.child(body), 17., phone || solid)
+    let panel = panel_surface(panel.child(body), 17., phone || solid)
         .absolute(x, y).raise().modal_tx(true, close);
     let backdrop = phone.then(|| {
         el().key("sleep-timer-backdrop").size(width, height).absolute(0., 0.)

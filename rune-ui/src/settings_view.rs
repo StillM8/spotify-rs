@@ -11,12 +11,13 @@ use crate::{
 };
 use rune::{El, TextEdit, TextStyle, col, el, row, text_input};
 
-const WHITE: u32 = 0xf4f4f3;
-const COPY: u32 = 0xa7a7a9;
-const BORDER: u32 = 0x353537;
-const FIELD: u32 = 0x222224;
-const HOVER: u32 = 0x353537;
-const INK: u32 = 0x171719;
+const WHITE: u32 = 0xf3f8f6;
+const COPY: u32 = 0xa8bcc4;
+const BORDER: u32 = 0x344e5b;
+const FIELD: u32 = 0x142b35;
+const HOVER: u32 = 0x344e5b;
+const INK: u32 = 0x102b2b;
+const MINT: u32 = 0xb3f5dc;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum SettingsTab {
@@ -64,10 +65,10 @@ pub fn render(s: &State, width: f32) -> El {
                     .key(format!("settings-tab-{}", tab.key()))
                     .role("button")
                     .label(title)
-                    .focusable(true)
-                    .focus_ring(1., 1., c(WHITE))
+                    .focusable(true).press_on_return()
+                    .focus_ring(1., 1., c(MINT))
                     .h(34.)
-                    .px(if narrow { 8. } else { 11. })
+                    .px(if width < 270. { 5. } else if narrow { 8. } else { 11. })
                     .gap(4.)
                     .center()
                     .hover(c(FIELD))
@@ -81,7 +82,7 @@ pub fn render(s: &State, width: f32) -> El {
                     .child(
                         el().w_full()
                             .h(2.)
-                            .fill(c(WHITE))
+                            .fill(c(MINT))
                             .opacity(if active { 1. } else { 0. })
                             .opacity_motion(motion::fade(0.16)),
                     )
@@ -111,7 +112,10 @@ pub fn render(s: &State, width: f32) -> El {
             )
             .child(label(&s.profiles.active().name, 12., 580., COPY).truncate_fade()),
     );
-    page = if narrow {
+    page = if width < 270. {
+        page.child(tabs(&[Display, Playback]))
+            .child(tabs(&[Privacy, Connection, Startup]))
+    } else if narrow {
         page.child(tabs(&[Display, Playback, Privacy]))
             .child(tabs(&[Connection, Startup]))
     } else {
@@ -180,14 +184,14 @@ fn control(
     motion::feedback(el().key(key.into())
         .role("button")
         .label(title)
-        .focusable(true)
-        .focus_ring(2., 1., c(WHITE))
+        .focusable(true).press_on_return()
+        .focus_ring(2., 1., c(MINT))
         .h(30.)
         .px(9.)
         .center()
         .radius(6.)
-        .fill(c(if selected { WHITE } else { FIELD }))
-        .hover(c(if selected { 0xdcdcdc } else { HOVER }))
+        .fill(c(if selected { MINT } else { FIELD }))
+        .hover(c(if selected { 0xc9ffe8 } else { HOVER }))
         .motion(motion::PAINT)
         .child(label(title, 12., 620., if selected { INK } else { WHITE }))
         .on_press(click))
@@ -209,8 +213,8 @@ fn switch(l: Language, key: &'static str, current: bool, change: fn(&mut Prefere
         .role("switch")
         .label(action)
         .checked(current)
-        .focusable(true)
-        .focus_ring(2., 1., c(WHITE))
+        .focusable(true).press_on_return()
+        .focus_ring(2., 1., c(MINT))
         .h(30.)
         .gap(7.)
         .center_y()
@@ -221,7 +225,7 @@ fn switch(l: Language, key: &'static str, current: bool, change: fn(&mut Prefere
             el().size(36., 20.)
                 .radius(10.)
                 .motion(motion::PAINT)
-                .fill(c(if current { WHITE } else { HOVER }))
+                .fill(c(if current { MINT } else { HOVER }))
                 .child(
                     el().key("switch-thumb").size(14., 14.)
                         .radius(motion::nested_radius(10., 3.))
@@ -365,7 +369,7 @@ fn crossfade(s: &State, width: f32) -> El {
                 .size(track_width, 34.)
                 .focusable(true)
                 .radius(5.)
-                .focus_ring(2., 1., c(WHITE))
+                .focus_ring(2., 1., c(MINT))
                 .child(
                     el().absolute(start, 15.)
                         .size(track_width - knob, 4.)
@@ -377,7 +381,7 @@ fn crossfade(s: &State, width: f32) -> El {
                         .frame_motion(motion::scrub_motion(dragging))
                         .size(progress, 4.)
                         .radius(2.)
-                        .fill(c(WHITE)),
+                        .fill(c(MINT)),
                 )
                 .child(
                     el().key("crossfade-thumb").absolute(progress, 11.)
@@ -417,21 +421,20 @@ fn playback_radio(
     active: bool,
     click: impl Fn(&mut State) + 'static,
 ) -> El {
-    const PEACH: u32 = 0xffc394;
     motion::feedback(
         row().key(key.into())
             .role("radio").label(title).checked(active)
-            .focusable(true).focus_ring(2., 1., c(WHITE))
+            .focusable(true).press_on_return().focus_ring(2., 1., c(MINT))
             .w_full().center_y().gap(11.).px(11.).py(9.)
             .min_h(52.).radius(9.)
-            .fill(c(if active { 0x2a2020 } else { 0x1b191d }))
-            .hover(c(if active { 0x342725 } else { 0x262328 }))
-            .border(1., c(if active { 0x73503e } else { BORDER }))
+            .fill(c(if active { 0x173540 } else { 0x13262f }))
+            .hover(c(if active { 0x1b424d } else { 0x18333e }))
+            .border(1., c(if active { 0x508378 } else { BORDER }))
             .motion(motion::PAINT)
-            .child(el().size(16., 16.).radius(8.).border(1., c(if active { PEACH } else { COPY }))
-                .center().child(el().size(6., 6.).radius(3.).fill(c(PEACH)).opacity(if active { 1. } else { 0. })))
+            .child(el().size(16., 16.).radius(8.).border(1., c(if active { MINT } else { COPY }))
+                .center().child(el().size(6., 6.).radius(3.).fill(c(MINT)).opacity(if active { 1. } else { 0. })))
             .child(col().grow(1.).min_w(0.).gap(2.)
-                .child(label(title, 14., 670., if active { PEACH } else { WHITE }).wrap())
+                .child(label(title, 14., 670., if active { MINT } else { WHITE }).wrap())
                 .child(label(description, 12., 490., COPY).wrap()))
             .on_press(click),
     )
@@ -540,6 +543,20 @@ fn bitrate_choices(width: f32, current: Bitrate) -> El {
 fn playback(s: &State, width: f32) -> El {
     let p = &s.preferences;
     let l = p.language;
+    let eq_options = [
+        ("flat", l.tr("Flat", "Plano"), EqualizerPreset::Flat),
+        ("warm", l.tr("Warm", "Cálido"), EqualizerPreset::Warm),
+        ("bright", l.tr("Bright", "Claro"), EqualizerPreset::Bright),
+        ("vocal", l.tr("Vocal", "Voz"), EqualizerPreset::Vocal),
+    ];
+    let eq_row = |items: &[(&'static str, &'static str, EqualizerPreset)]| {
+        segmented("settings-equalizer", p.equalizer, items, |p, v| p.equalizer = v)
+    };
+    let equalizer = if width < 240. {
+        col().gap(4.).child(eq_row(&eq_options[..2])).child(eq_row(&eq_options[2..]))
+    } else {
+        eq_row(&eq_options)
+    };
     panel("settings-playback-panel")
         .child(volume_normalization(s))
         .child(track_transitions(s, width))
@@ -552,12 +569,7 @@ fn playback(s: &State, width: f32) -> El {
             switch(l, "settings-shuffle", p.shuffle_on_library, |p, v| p.shuffle_on_library = v)))
         .child(setting(width, l.tr("Equalizer", "Ecualizador"),
             l.tr("Affects local and buffered server audio.", "Afecta al audio local y al del servidor cargado."),
-            segmented("settings-equalizer", p.equalizer, &[
-                ("flat", l.tr("Flat", "Plano"), EqualizerPreset::Flat),
-                ("warm", l.tr("Warm", "Cálido"), EqualizerPreset::Warm),
-                ("bright", l.tr("Bright", "Claro"), EqualizerPreset::Bright),
-                ("vocal", l.tr("Vocal", "Voz"), EqualizerPreset::Vocal),
-            ], |p, v| p.equalizer = v)))
+            equalizer))
         .child(setting(width, l.tr("Bypass EQ for FLAC", "Omitir EQ para FLAC"),
             l.tr("Skip Sillypee’s EQ on lossless files. Normalization, crossfade, and the system mixer can still alter output.", "Omite el EQ de Sillypee en archivos sin pérdidas. La normalización, el fundido y el mezclador aún pueden alterar la salida."),
             switch(l, "settings-lossless", p.lossless_bypass, |p, v| p.lossless_bypass = v)))

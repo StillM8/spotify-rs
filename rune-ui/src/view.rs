@@ -4,6 +4,7 @@ use crate::model::{PlaylistView, TrackView};
 use crate::motion;
 use crate::row_actions as actions;
 use crate::sleep_timer_view;
+use crate::signal_deck;
 use crate::playback_rate_view;
 use crate::state::{Page, State};
 use crate::transport::{Action as Playback, TransportInfo};
@@ -12,15 +13,15 @@ use rune::{
     Transition, col, el, row, text, text_input,
 };
 
-pub(crate) const BG: u32 = 0x09090b;
-pub(crate) const SIDE: u32 = 0x0f0f12;
-pub(crate) const CARD: u32 = 0x18181b;
-const ROW: u32 = 0x151517;
-pub(crate) const HOVER: u32 = 0x27272b;
-pub(crate) const PRIMARY: u32 = 0xf8eee3;
-pub(crate) const MUTED: u32 = 0xbaaea1;
-pub(crate) const ACCENT: u32 = 0xffc597;
-const ON_ACCENT: u32 = 0x28160e;
+pub(crate) const BG: u32 = 0x0c1922;
+pub(crate) const SIDE: u32 = 0x0f2029;
+pub(crate) const CARD: u32 = 0x142731;
+const ROW: u32 = 0x11242e;
+pub(crate) const HOVER: u32 = 0x243f4b;
+pub(crate) const PRIMARY: u32 = 0xf1f6f4;
+pub(crate) const MUTED: u32 = 0xb6c7cd;
+pub(crate) const ACCENT: u32 = 0xb3f5dc;
+const ON_ACCENT: u32 = 0x15362f;
 const ERROR: u32 = 0xffc0b8;
 
 // Streaming has one additional status row beyond the compact local Orbit.
@@ -37,7 +38,7 @@ pub(crate) fn label(s: impl Into<String>, size: f32, weight: f32, color: u32) ->
         .font(TextStyle::new(size, weight))
         .color(c(color))
 }
-pub(crate) const LINE: u32 = 0x313135;
+pub(crate) const LINE: u32 = 0x314b59;
 const PALETTES: [(u32, u32, u32); 5] = [
     (0x532436, 0xd45e57, 0xffc082),
     (0x28232e, 0x565069, 0xd9c1ed),
@@ -261,8 +262,13 @@ pub fn render(s: &State, cx: &mut Cx<State>) -> El {
     } else {
         0.
     };
-    let center_width = width - 2. * inset - sidebar_width;
+    let rail_width = if phone { 0. } else { nav::SIGNAL_RAIL_WIDTH };
+    let center_width = (width - 2. * inset - rail_width - sidebar_width).max(1.);
+    let signal_queue = s.queue_panel_open
+        && s.queue_focus_return == Some(crate::queue_view::PLAYER_TRIGGER)
+        && s.is_on_device_route() && s.local_audio.queue_session().is_some();
     let queue_docked = !phone
+        && !signal_queue
         && s.queue_panel_open
         && s.local_audio.queue_session().is_some()
         && crate::queue_view::can_dock(center_width, nav::LIBRARY_DOCK_GAP);
@@ -279,8 +285,9 @@ pub fn render(s: &State, cx: &mut Cx<State>) -> El {
     };
     let offline_page = matches!(
         s.page,
-        Page::Explore | Page::SpotifyLibrary | Page::Search | Page::Local | Page::Sources | Page::Catalog | Page::Profile | Page::Settings
-    ) || (phone && s.page == Page::Home);
+        Page::Home | Page::Explore | Page::SpotifyLibrary | Page::Search | Page::Local | Page::Sources |
+        Page::Catalog | Page::Profile | Page::Settings
+    );
     let mut main = col()
         .key("main-column")
         .grow(1.)
@@ -336,7 +343,8 @@ pub fn render(s: &State, cx: &mut Cx<State>) -> El {
     }
     let mut page = col()
         .key("page-shell")
-        .w_full()
+        .grow(1.)
+        .min_w(0.)
         .h_full()
         .gap(if compact { 10. } else { 15. })
         .padding(inset)
@@ -350,21 +358,30 @@ pub fn render(s: &State, cx: &mut Cx<State>) -> El {
         if show_player {
             page = page.child(el().h(if info.source == "server" {
                 STREAM_PLAYER_HEIGHT + STREAM_BOTTOM_GAP
+            } else if info.source == "local" {
+                signal_deck::player_reserve(s, true)
             } else {
                 64. + bookmark_space
             }).shrink_by(0.));
         }
         page = page.child(nav::phone_tabs(s));
     } else if show_player {
-        page = page.pb((if info.source == "server" {
+        page = page.pb(if info.source == "server" {
             STREAM_PLAYER_HEIGHT + DESKTOP_PLAYER_BOTTOM + STREAM_BOTTOM_GAP
-        } else if compact {
-            96.
+        } else if info.source == "local" {
+            signal_deck::player_reserve(s, false) + DESKTOP_PLAYER_BOTTOM
         } else {
-            102.
-        }) + bookmark_space);
+            (if compact { 96. } else { 102. }) + bookmark_space
+        });
     }
-    let page = overlays(s, &info, page, width, height, inset, reduce_glass, docked, show_player, phone_tabs, queue_docked);
+    let page = if phone {
+        page.w_full()
+    } else {
+        row().key("signal-shell").w_full().h_full()
+            .child(nav::signal_rail(s, docked)).child(page)
+    };
+    let page = overlays(s, &info, page, width, height, inset, reduce_glass, docked,
+        show_player, phone, phone_tabs, queue_docked, signal_queue);
     #[cfg(target_os = "android")]
     return col().w_full().h_full().pt(top).pr(right).pb(bottom).pl(left).fill(c(BG)).child(page);
     #[cfg(not(target_os = "android"))]
@@ -574,9 +591,16 @@ fn content(s: &State, compact: bool, phone: bool, width: f32, height: f32, hover
         );
     }
     match s.page {
-        Page::Home if phone => section.child(crate::explore_view::stats(s)),
-        Page::Home => section.child(home(s, compact, width, height)),
-        Page::Explore => section.child(crate::explore_view::render(s, hover_reveal)),
+        Page::Home => {
+            let section = section.child(crate::explore_view::stats(s, width, phone));
+            // Keep an already-connected desktop account's shelf separate from local stats.
+            if !phone && s.account.is_some() {
+                section.child(home(s, compact, width, height))
+            } else {
+                section
+            }
+        }
+        Page::Explore => section.child(crate::explore_view::render(s, hover_reveal, phone)),
         Page::SpotifyConnect => section.child(login(s, width, height)),
         Page::SpotifyLibrary => section.child(crate::spotify_shelf_view::render(s)),
         Page::Search => {
@@ -590,7 +614,12 @@ fn content(s: &State, compact: bool, phone: bool, width: f32, height: f32, hover
         Page::Playlist => section.child(playlist(s, compact, hover_reveal)),
         Page::Local => section.child(local_view(s, hover_reveal)),
         Page::Sources => section.child(sources_view(s, compact, hover_reveal)),
-        Page::Catalog => section.child(crate::catalog_view::catalog(s, compact, phone)),
+        Page::Catalog => {
+            let section = if phone {
+                section.child(crate::explore_view::phone_meta_tabs(s, true))
+            } else { section };
+            section.child(crate::catalog_view::catalog(s, compact, phone))
+        }
         Page::Liked => {
             let section = section.child(hero(
                 "COLLECTION",
@@ -1109,8 +1138,10 @@ fn overlays(
     solid: bool,
     docked: bool,
     show_player: bool,
+    phone: bool,
     phone_tabs: bool,
     queue_docked: bool,
+    signal_queue: bool,
 ) -> El {
     let mut root =
         el().w_full()
@@ -1137,16 +1168,34 @@ fn overlays(
                 false
             });
     let mut orbit_anchor = None;
-    if show_player {
+    let mut attached_queue = false;
+    if show_player && info.source == "local" {
+        let rect = signal_deck::placement(s, width, height, inset, phone, phone_tabs,
+            s.island_open || signal_queue);
+        orbit_anchor = Some((rect.w, rect.y));
+        if signal_queue
+            && let Some(queue) = crate::queue_view::signal_panel(s, rect.w, rect.h, rect.x, rect.y)
+        {
+            root = root.child(signal_deck::dim(width, height, "signal-queue-backdrop")).child(queue);
+            attached_queue = true;
+        } else {
+            if s.island_open {
+                root = root.child(signal_deck::dim(width, height, "signal-deck-backdrop"));
+            }
+            root = root.child(signal_deck::render(s, info, rect, height, phone, solid));
+        }
+    } else if show_player {
         let base = if phone_tabs {
             inset + crate::navigation::PHONE_TABS_HEIGHT + 7.
         } else {
             DESKTOP_PLAYER_BOTTOM
         };
         let stream = s.server_stream_ui();
+        let progressive = stream.is_some();
         let (w, h, player) = if let Some(stream) = stream {
-            let w = (width - 2. * inset).clamp(1., STREAM_PLAYER_WIDTH);
-            (w, STREAM_PLAYER_HEIGHT, streaming_player(s, info, stream, w))
+            let rail = if phone { 0. } else { crate::navigation::SIGNAL_RAIL_WIDTH };
+            let w = (width - rail - 2. * inset).clamp(1., STREAM_PLAYER_WIDTH);
+            (w, STREAM_PLAYER_HEIGHT, streaming_player(s, info, stream, w, solid))
         } else {
             let w = (if s.island_open { 536_f32 } else { 464. })
                 .min(width - if phone_tabs { inset * 2. } else { 32. });
@@ -1164,21 +1213,21 @@ fn overlays(
             orbit_anchor = Some((w, (height - h - base).max(0.)));
             (w, h, orbit_island(s, info, w, h, solid))
         };
-        root = root.child(
-            player.absolute((width - w) * 0.5, (height - h - base).max(0.)).raise(),
-        );
+        let x = if progressive { width - inset - w } else { (width - w) * 0.5 };
+        root = root.child(player.absolute(x, (height - h - base).max(0.)).raise());
     }
     if !docked {
         root = crate::navigation::drawer(root, s, width, height, inset);
     }
     if s.shortcuts_open {
-        root = root.child(
-            shortcuts_sheet(s, solid)
-                .absolute((width - 361.).max(12.), 23.)
-                .raise(),
-        );
+        let w = (width - 2. * inset).clamp(1., 338.);
+        let h = (height - 2. * inset).clamp(1., 389.);
+        root = root.child(signal_deck::dim(width, height, "shortcut-backdrop"))
+            .child(shortcuts_sheet(s, solid, w, h)
+                .absolute(width - inset - w, inset).raise());
+
     }
-    if !queue_docked && let Some(panel) = crate::queue_view::panel(s, width, height, true) {
+    if !queue_docked && !attached_queue && let Some(panel) = crate::queue_view::panel(s, width, height, true) {
         root = root.child(el().key("local-queue-backdrop").w_full().h_full()
             .absolute(0., 0.).fill(c(BG).alpha(0.52)).raise()).child(panel);
     }
@@ -1209,14 +1258,20 @@ fn overlays(
     root
 }
 
-fn streaming_player(s: &State, info: &TransportInfo, ui: crate::server_session::StreamUi<'_>, width: f32) -> El {
+fn streaming_player(s: &State, info: &TransportInfo, ui: crate::server_session::StreamUi<'_>, width: f32, solid: bool) -> El {
     use crate::server_session::Phase;
+    let l = s.preferences.language;
+    let origin = l.tr("Home server", "Servidor local");
+    let identity = if width < 320. || ui.artist.is_empty() {
+        origin.to_owned()
+    } else {
+        format!("{} · {origin}", ui.artist)
+    };
     let mut top = row().w_full().gap(7.).center_y()
         .child(artwork(36., ink(ui.id)))
         .child(col().grow(1.).min_w(0.).gap(2.)
             .child(label(&info.title, 14., 730., PRIMARY).truncate_fade())
-            .child(label(if width < 320. { "Home server" } else { &info.subtitle },
-                11., 530., MUTED).truncate_fade()));
+            .child(label(identity, 11., 530., MUTED).truncate_fade()));
     match ui.phase {
         Phase::Starting => {
             top = top.child(button("stream-cancel", "Cancel", false, |s| {
@@ -1264,14 +1319,20 @@ fn streaming_player(s: &State, info: &TransportInfo, ui: crate::server_session::
     } else if ui.phase.can_toggle() && !ui.seek_available {
         label("Seeking unavailable for this stream", 11., 520., MUTED).key("stream-unavailable")
     } else {
-        el()
+        label(
+            l.tr("Speed, bookmarks, sleep: device files only.",
+                 "Herramientas de pista: solo archivos locales."),
+            11., 520., MUTED,
+        ).key("stream-local-tools-note")
     }.w_full().h(14.).shrink_by(0.).max_lines(1).truncate_fade();
     let timeline = stream_timeline(
         (width - 24.).max(1.), info.position_ms, ui.duration_ms.unwrap_or(0), ui.seek_limit_ms, marker
     );
-    col().key("stream-player").w(width).h(STREAM_PLAYER_HEIGHT).padding(11.).gap(4.)
-        .center_y().radius(15.).fill(c(CARD)).border(1., c(LINE))
-        .child(top).child(status).child(hint).child(timeline)
+    signal_deck::panel_surface(
+        col().key("stream-player").w(width).h(STREAM_PLAYER_HEIGHT).padding(11.).gap(4.)
+            .center_y().child(top).child(status).child(hint).child(timeline),
+        15., solid,
+    )
 }
 
 fn stream_timeline(width: f32, actual: u32, total: u32, limit: Option<u32>, target: Option<u32>) -> El {
@@ -1281,10 +1342,15 @@ fn stream_timeline(width: f32, actual: u32, total: u32, limit: Option<u32>, targ
     let x = |ms: u32| pad + rail * ms.min(total) as f32 / total.max(1) as f32;
     let done = x(actual);
     let mut track = el().w_full().h(30.).shrink_by(0.).min_w(0.)
-        .child(el().w(rail).h(4.).radius(2.).fill(c(LINE)).absolute(pad, 13.));
+        .child(el().w(rail).h(1.).fill(c(LINE)).absolute(pad, 14.).inert());
+    for i in 0..=12 {
+        let tick = if i % 3 == 0 { 6. } else { 3. };
+        track = track.child(el().size(1., tick).fill(c(0x587985)).inert()
+            .absolute(pad + rail * i as f32 / 12., 14. - (tick - 1.) * 0.5));
+    }
     if actual > 0 {
-        track = track.child(el().w(done - pad).h(4.).radius(2.)
-            .fill(c(if limit.is_some() || target.is_some() { ACCENT } else { MUTED })).absolute(pad, 13.));
+        track = track.child(el().w(done - pad).h(2.).radius(1.)
+            .fill(c(if limit.is_some() || target.is_some() { ACCENT } else { MUTED })).absolute(pad, 14.));
     }
     if let Some(at) = target {
         let marker = x(at);
@@ -1612,7 +1678,7 @@ fn orbit_island(s: &State, info: &TransportInfo, width: f32, height: f32, solid:
         );
     }
     if s.bookmark_available() {
-        panel = panel.child(bookmark_view::quick_actions(s));
+        panel = panel.child(bookmark_view::quick_actions(s, width < 355.));
     }
     smoky_glass(panel, if expanded { 26. } else { 34. }, solid)
 }
@@ -1786,16 +1852,18 @@ pub(crate) fn orbit_icon(icon: &str, color: u32) -> El {
     el().size(18., 18.).shape(shape)
 }
 
-fn shortcuts_sheet(s: &State, solid: bool) -> El {
+fn shortcuts_sheet(s: &State, solid: bool, w: f32, h: f32) -> El {
     let cmd = if cfg!(target_os = "macos") {
         "⌘"
     } else {
         "Ctrl"
     };
-    let mut panel = col()
-        .key("shortcut-sheet")
-        .w(338.)
-        .padding(16.)
+    let l = s.preferences.language;
+    let name = l.tr("Shortcuts", "Atajos");
+    let panel = col()
+        .key("shortcut-sheet").role("dialog").label(name)
+        .size(w, h)
+        .padding(if w < 285. { 10. } else { 16. })
         .gap(8.)
         .transition(Transition::offset(0., -7.).combined(Transition::scale(0.98)))
         .transition_motion(motion::fade(0.19), motion::fade(0.12))
@@ -1804,47 +1872,45 @@ fn shortcuts_sheet(s: &State, solid: bool) -> El {
                 .w_full()
                 .center_y()
                 .justify_between()
-                .child(display("Shortcuts", 27.))
+                .child(display(name, if w < 285. { 22. } else { 27. }).grow(1.).min_w(0.).truncate_fade())
                 .child(orbit_button(
                     "close-shortcuts",
                     "Close shortcuts",
                     "close",
                     true,
                     false,
-                    |s| s.shortcuts_open = false,
-                )),
+                    |_| {},
+                ).press_on_return().on_press(crate::close_shortcuts)),
         );
+    let mut list = col().w_full().grow(1.).min_h(0.).gap(7.)
+        .scroll(ScrollSpec::default());
     for (verb, keys) in [
         ("Play or pause", format!("{cmd} + Space")),
         ("Previous / next track", format!("{cmd} + ← / →")),
         ("Seek five seconds", format!("{cmd} + Shift + ← / →")),
         ("Shuffle", format!("{cmd} + Shift + S")),
         ("Cycle repeat", format!("{cmd} + Shift + R")),
-        ("Expand or collapse Orbit", format!("{cmd} + Shift + P")),
+        ("Open or fold the player", format!("{cmd} + Shift + P")),
         ("Focus global search", format!("{cmd} + K")),
         ("Open or close library", format!("{cmd} + Shift + L")),
         ("Show or hide shortcuts", format!("{cmd} + Shift + K")),
     ] {
-        panel = panel.child(
-            row()
-                .w_full()
-                .center_y()
-                .justify_between()
-                .h(23.)
-                .child(label(verb, 12., 570., PRIMARY))
+        list = list.child(
+            row().w_full().center_y().gap(4.).min_h(23.).shrink_by(0.)
+                .child(label(verb, 12., 570., PRIMARY).grow(1.).min_w(0.).truncate_fade())
                 .child(
                     el().h(22.)
                         .px(6.)
                         .radius(5.)
                         .center()
-                        .fill(c(0x452f41))
+                        .fill(c(signal_deck::UTILITY_SURFACE)).shrink_by(0.)
                         .child(label(keys, 10., 650., ACCENT)),
                 ),
         );
     }
-    panel = panel.child(
+    list = list.child(
         label(
-            "Shortcuts work in Sillypee and leave text fields alone.",
+            l.tr("Shortcuts leave text fields alone.", "Los atajos no afectan a los campos de texto."),
             11.,
             510.,
             MUTED,
@@ -1852,9 +1918,10 @@ fn shortcuts_sheet(s: &State, solid: bool) -> El {
         .wrap(),
     );
     if s.control_api.is_some() {
-        panel = panel.child(kicker("LOCAL CONTROL API ACTIVE", ACCENT));
+        list = list.child(kicker("LOCAL CONTROL API ACTIVE", ACCENT));
     }
-    smoky_glass(panel, 21., solid)
+    signal_deck::panel_surface(panel.child(list), 17., solid)
+        .modal_tx(true, crate::close_shortcuts)
 }
 
 fn slider(
@@ -2174,6 +2241,17 @@ pub(crate) fn device_tracks(s: &State, hover_reveal: bool) -> El {
             "Play"
         };
         let icon = if playing { "pause" } else { "play" };
+        let l = s.preferences.language;
+        let details = if sample {
+            format!("{} · {}", crate::open_music::ARTIST, entry.format())
+        } else {
+            format!("{} · {:.2} MB", entry.format(), entry.bytes as f64 / 1_000_000.)
+        };
+        let details = if playing {
+            format!("{} · {details}", l.tr("Playing", "En reproducción"))
+        } else if current {
+            format!("{} · {details}", l.tr("Paused", "En pausa"))
+        } else { details };
         let selected = path.clone();
         let play = move |s: &mut State| {
             if current {
@@ -2217,11 +2295,7 @@ pub(crate) fn device_tracks(s: &State, hover_reveal: bool) -> El {
                     )
                     .child(
                         label(
-                            if sample {
-                                format!("{} · {}", crate::open_music::ARTIST, entry.format())
-                            } else {
-                                format!("{} · {:.2} MB", entry.format(), entry.bytes as f64 / 1_000_000.)
-                            },
+                            details,
                             11.,
                             520.,
                             MUTED,
@@ -2433,6 +2507,7 @@ fn sources_view(s: &State, compact: bool, hover_reveal: bool) -> El {
 
 pub(crate) fn server_tracks(s: &State, tracks: &[crate::server::Track], hover_reveal: bool) -> El {
     let source = &s.source;
+    let l = s.preferences.language;
     let mut page = col().w_full().gap(6.);
     let info = s.transport_info();
     let audio = s.local_audio.snapshot();
@@ -2462,7 +2537,7 @@ pub(crate) fn server_tracks(s: &State, tracks: &[crate::server::Track], hover_re
                 .gap(9.)
                 .padding(9.)
                 .radius(10.)
-                .fill(c(0x322620))
+                .fill(c(signal_deck::UTILITY_SURFACE))
                 .border(1., c(ACCENT).alpha(0.18))
                 .child(orbit_icon(
                     if info.playing { "bars" } else { "pause" },
@@ -2536,7 +2611,7 @@ pub(crate) fn server_tracks(s: &State, tracks: &[crate::server::Track], hover_re
             .gap(8.)
             .padding(7.)
             .radius(11.)
-            .fill(c(if current { 0x31241e } else { ROW }))
+            .fill(c(if current { signal_deck::UTILITY_SURFACE } else { ROW }))
             .border(
                 1.,
                 c(if current { ACCENT } else { LINE }).alpha(if current { 0.36 } else { 0.42 }),
@@ -2570,34 +2645,30 @@ pub(crate) fn server_tracks(s: &State, tracks: &[crate::server::Track], hover_re
                     )
                     .child(
                         label(
-                            format!(
-                                "{} · {}{}",
-                                if track.artist.is_empty() {
-                                    "Unknown artist"
+                            {
+                                let state_label = match stream_phase {
+                                    Some(Phase::Starting) => l.tr("Starting…", "Iniciando…"),
+                                    Some(Phase::Seeking) => l.tr("Seeking…", "Buscando…"),
+                                    Some(Phase::Playing) => l.tr("Streaming", "En transmisión"),
+                                    Some(Phase::Buffering) => l.tr("Buffering…", "Cargando…"),
+                                    Some(Phase::Paused) => l.tr("Paused", "En pausa"),
+                                    Some(Phase::Failed) => l.tr("Interrupted", "Interrumpido"),
+                                    Some(Phase::SeekFailed) => l.tr("Couldn’t seek", "No se pudo buscar"),
+                                    None if playing => l.tr("Playing", "En reproducción"),
+                                    None if current && audio.loading => l.tr("Opening", "Abriendo"),
+                                    None if current => l.tr("Paused", "En pausa"),
+                                    None => "",
+                                };
+                                let artist = if track.artist.is_empty() {
+                                    l.tr("Unknown artist", "Artista desconocido")
+                                } else { &track.artist };
+                                let format = track.suffix.to_ascii_uppercase();
+                                if state_label.is_empty() {
+                                    format!("{artist} · {format}")
                                 } else {
-                                    &track.artist
-                                },
-                                track.suffix.to_ascii_uppercase(),
-                                if let Some(phase) = stream_phase {
-                                    match phase {
-                                        Phase::Starting => " · Starting…",
-                                        Phase::Seeking => " · Seeking…",
-                                        Phase::Playing => " · Streaming",
-                                        Phase::Buffering => " · Buffering…",
-                                        Phase::Paused => " · Paused",
-                                        Phase::Failed => " · Interrupted",
-                                        Phase::SeekFailed => " · Couldn’t seek",
-                                    }
-                                } else if playing {
-                                    " · Playing"
-                                } else if current && audio.loading {
-                                    " · Opening"
-                                } else if current {
-                                    " · Paused"
-                                } else {
-                                    ""
+                                    format!("{state_label} · {artist} · {format}")
                                 }
-                            ),
+                            },
                             11.,
                             550.,
                             MUTED,

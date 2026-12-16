@@ -20,11 +20,11 @@ use crate::{
 const MAX_KEYS: usize = 96;
 const MAX_BYTES: u64 = 64 * 1024;
 const STATE_NAME: &str = "library-rail.json";
-const BASE: u32 = 0x131313;
-const HOVER: u32 = 0x252525;
-const CONTROL: u32 = 0x2b2b2b;
-const WHITE: u32 = 0xf4f4f4;
-const SUBTLE: u32 = 0xb3b3b3;
+const BASE: u32 = 0x10212a;
+const HOVER: u32 = 0x18343d;
+const CONTROL: u32 = 0x1a303b;
+const WHITE: u32 = 0xf3f8f6;
+const SUBTLE: u32 = 0xa8bfc5;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Filter {
@@ -633,13 +633,13 @@ fn control(
         el().key(key.into())
             .role("button")
             .label(accessible.to_owned())
-            .focusable(true)
+            .focusable(true).press_on_return().focus_ring(1., 0., c(ACCENT))
             .h(26.)
             .px(7.)
             .center()
             .radius(13.)
-            .fill(c(if active { WHITE } else { CONTROL }))
-            .hover(c(if active { 0xffffff } else { 0x393939 }))
+            .fill(c(if active { ACCENT } else { CONTROL }))
+            .hover(c(if active { 0xc9ffe8 } else { HOVER }))
             .child(label(title, 11., 690., if active { BASE } else { WHITE }))
             .on_press(action),
     )
@@ -676,7 +676,7 @@ fn entry_row(entry: &Entry, s: &State, compact: bool, t: Language) -> El {
         el().key(format!("library-cover-{key}"))
             .role("button")
             .label(art_label)
-            .focusable(true)
+            .focusable(true).press_on_return().focus_ring(1., 0., c(ACCENT))
             .size(size, size)
             .radius(if entry.artist { size / 2. } else { 4. })
             .child(art)
@@ -712,7 +712,7 @@ fn entry_row(entry: &Entry, s: &State, compact: bool, t: Language) -> El {
         .key(row_key)
         .role("button")
         .label(entry.title.clone())
-        .focusable(true)
+        .focusable(true).press_on_return().focus_ring(1., 0., c(ACCENT))
         .grow(1.)
         .min_w(0.)
         .gap(2.)
@@ -831,13 +831,13 @@ fn menu_item(key: String, title: &str, action: impl Fn(&mut State) + 'static) ->
             .key(key)
             .role("button")
             .label(title.to_owned())
-            .focusable(true)
+            .focusable(true).press_on_return().focus_ring(1., 0., c(ACCENT))
             .w_full()
             .h(28.)
             .center_y()
             .px(6.)
             .radius(4.)
-            .hover(c(0x424242))
+            .hover(c(HOVER))
             .child(label(title, 11., 630., WHITE).truncate_fade())
             .on_press(action),
     )
